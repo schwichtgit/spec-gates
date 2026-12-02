@@ -265,8 +265,9 @@ for c in "${BLOCK_CMDS[@]}"; do
     check "jq mode blocks: $c" 2 bash -c "printf '%s' \"\$1\" | '$HOOKS/validate-bash.sh'" _ "$payload"
     check "raw mode blocks: $c" 2 bash -c "printf '%s' \"\$1\" | PATH='$NOJQ' '$HOOKS/validate-bash.sh'" _ "$payload"
 done
+# The cwd is the project: a relative rm from a cwd outside it is refused.
 for c in "${ALLOW_CMDS[@]}"; do
-    payload="$(jq -nc --arg c "$c" '{session_id:"s",cwd:"/Users/x/proj",transcript_path:"/Users/x/t.jsonl",tool_input:{command:$c,description:"d"}}')"
+    payload="$(jq -nc --arg c "$c" --arg d "$REPO_ROOT" '{session_id:"s",cwd:$d,transcript_path:"/Users/x/t.jsonl",tool_input:{command:$c,description:"d"}}')"
     check "raw mode allows: $c" 0 bash -c "printf '%s' \"\$1\" | PATH='$NOJQ' '$HOOKS/validate-bash.sh'" _ "$payload"
 done
 # The rm guard reads only real rm invocations (#218, #205): a quoted
@@ -2792,6 +2793,58 @@ mkdir -p "$KS/.specify/gates/lib"
 printf '%s' '{ "hooks": {} }' >"$KS/.specify/gates/policy.json"
 printf 'gates_forbidden_path() {\n' >"$KS/.specify/gates/lib/secrets.sh"
 check "without lib/secrets.sh an identity option still asks, naming the key" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$KS' '$HOOKS/validate-bash.sh') && grep -qF 'names the secret file k.pem' <<<\"\$out\"" _ "$(jq -nc --arg d "$KS" '{cwd:$d,tool_input:{command:"ssh -i k.pem example.com ls"}}')"
+
+echo ""
+echo "=== rm guard: a relative target resolves against cd and the cwd ==="
+# `cd /var && rm -rf data` deletes what `rm -rf /var/data` deletes. A
+# relative rm target is resolved from the input cwd through each cd before
+# it and refused outside the project, the repository the session is in and
+# the temp directories. The paths are resolved as text, so the project
+# here need not exist; it must only lie outside the temp roots. HOME and
+# TMPDIR are fixed, as `cd ~` and `cd $TMPDIR/x` resolve through them.
+RP=/nonexistent/gates-rm
+rp_payload() { jq -nc --arg c "$1" --arg d "${2:-$RP/proj}" '{cwd:$d,tool_input:{command:$c}}'; }
+rp_check() { # <name> <expect> <command> [<cwd>]
+    check "$1" "$2" bash -c "printf '%s' \"\$1\" | HOME=/home/gates-user TMPDIR=/tmp/gates-t CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh'" _ "$(rp_payload "$3" "${4:-}")"
+}
+# shellcheck disable=SC2016,SC2088  # literal command text under test
+for c in 'cd /var && rm -rf data' 'cd /var; rm -rf data' 'cd .. && rm -rf other' 'rm -rf ../other' \
+    'rm -rf src/../../other' 'cd src && rm -rf ../../other' 'cd ~ && rm -rf Documents' 'cd && rm -rf Documents' \
+    'cd "$HOME/work" && rm -rf x' 'pushd /opt && rm -rf app' '(cd /var && rm -rf data)' \
+    'cd /var && sudo rm -rf data' 'cd /var && sudo -u root rm -rf data' "bash -c 'cd /var && rm -rf data'" \
+    'cd /tmp/x && cd ../.. && rm -rf etc' 'cd /var && rm -f a.log -- data' 'cd /var && rm -rf *' \
+    'cd / && rm -rf usr' 'cd /var && find . -name x -exec rm -rf {} +' 'cd $TMPDIR/../.. && rm -rf x' \
+    'cd /var && \rm -rf data' 'cd /var && timeout 9 rm -rf data' 'cd /var && timeout 2.5s rm -rf data' \
+    'cd /var && nice -n 5 rm -rf data' \
+    'rm -rf ~/Documents' 'rm -rf $HOME/Documents' 'rm -rf "${HOME}/Documents"'; do
+    rp_check "rm outside the project and temp refused: $c" 2 "$c"
+done
+rp_check "a plain relative rm refused when the session cwd is outside the project" 2 'rm -rf data' "$RP/other"
+check "the refusal names the resolved path" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh' 2>&1); grep -qF 'outside the project and the temp directories: data (resolves to /var/data)' <<<\"\$out\"" _ "$(rp_payload 'cd /var && rm -rf data')"
+# shellcheck disable=SC2016  # literal command text under test
+for c in 'cd src && rm -rf build' 'rm -rf build' 'rm -rf ./build src/gen' 'cd src && rm -rf ../build' \
+    "cd $RP/proj/src && rm -rf build" 'cd /tmp/x && rm -rf build' 'cd /var/folders/ab/T/x && rm -rf y' \
+    'cd $TMPDIR/x && rm -rf y' 'cd "$CLAUDE_PROJECT_DIR" && rm -rf dist' '(cd /var && ls) && rm -rf build' \
+    'cd /var && git rm -r docs' 'cd /srv && docker rm -f web' 'cd /var && ls data && echo rm -rf' \
+    'cd /var && rm -rf /tmp/build-x' 'cd src; rm -rf build' 'rm -f x 2>/dev/null; cd /var && ls'; do
+    check "rm inside the project or temp allowed: $c" 0 bash -c "out=\$(printf '%s' \"\$1\" | HOME=/home/gates-user TMPDIR=/tmp/gates-t CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh') && [[ -z \"\$out\" ]]" _ "$(rp_payload "$c")"
+done
+rp_check "a relative rm in a temp cwd allowed" 0 'rm -rf data' "/tmp/gates-none"
+# shellcheck disable=SC2016
+for c in 'cd "$D" && rm -rf build' 'cd - && rm -rf build' 'cd "$(mktemp -d)" && rm -rf build' \
+    'popd && rm -rf build' 'cd "/var/my dir" && rm -rf build' 'cd /v*r && rm -rf data'; do
+    askcheck "a relative rm after a cd it cannot follow asks: $c" "$(rp_payload "$c")" validate-bash.sh CLAUDE_PROJECT_DIR="$RP/proj"
+done
+rp_payload 'cd /var && rm -rf data' >"$WORKDIR/rp.json"
+check "raw mode: rm through a cd refused without jq" 2 bash -c "PATH='$NOJQ' CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh' <'$WORKDIR/rp.json'"
+# A session in a work tree outside the project root (this repository,
+# from the fixture's point of view): the repository the cwd is in counts.
+# Run with the caller's HOME, where git finds its safe.directory setting.
+for c in 'rm -rf build' 'rm -rf ../../../../../../../../../../../../var/data'; do
+    rp_payload "$c" "$REPO_ROOT/tests" >"$WORKDIR/rp-wt.json"
+    if [[ "$c" == *var/data ]]; then want=2; else want=0; fi
+    check "a relative rm from another repository's work tree (exit $want): $c" "$want" bash -c "CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh' <'$WORKDIR/rp-wt.json'"
+done
 
 # ===========================================================================
 # The covering script (feature 007, spec.cover.script) is protected like the

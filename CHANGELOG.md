@@ -40,6 +40,18 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   form the hook cannot follow word by word. Docker commands are judged
   as before. `docs/how-it-works.md` ("Key files without a prompt") lists
   the limits and three setups that name no key at all.
+- **A recursive delete through `cd` and a relative path is refused like
+  the absolute one** (found downstream). `validate-bash` refused
+  `rm -rf /var/data` but let `cd /var && rm -rf data` and
+  `rm -rf ../../data` through, and did not refuse `rm -rf ~/dir` or
+  `rm -rf $HOME/dir` either. A relative `rm` target is now resolved
+  against the session's working directory and each `cd` before it in the
+  command, and refused outside the project, the repository the session
+  is in and the temp directories; `~/` and `$HOME/` targets are refused
+  like absolute ones. `cd src && rm -rf build` inside the project runs
+  as before. A relative target after a `cd` the hook cannot follow
+  (`cd "$D"`) now asks. `docs/how-it-works.md` ("Relative `rm` targets")
+  states the limits.
 
 ## 0.6.1 — 2026-11-05
 

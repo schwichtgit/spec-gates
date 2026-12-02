@@ -95,6 +95,15 @@ if [[ -z "$COMMAND" ]]; then
     exit 0
 fi
 LROOT="${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
+LREAL="$(cd "$LROOT" 2>/dev/null && pwd -P)" || LREAL=""
+# The session's working directory: Claude Code keeps the Bash directory
+# between calls and sends it as cwd.
+if [[ -z "$DEGRADED" ]]; then
+    CWD="$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null || true)"
+else
+    CWD="$(raw_field cwd || true)"
+fi
+[[ -n "$CWD" ]] || CWD="$LROOT"
 
 BLOCKED=""
 
@@ -400,9 +409,18 @@ AWK
 # prefix such as /bin/rm is fine), so "brainstorm /" does not match. Two
 # rules over each rm command segment:
 #   1. root, root wildcard, or home as a complete argument -- always blocked;
-#   2. any other absolute path -- blocked unless under a temp root (/tmp,
-#      /private/tmp, /var/folders, /private/var/folders, $TMPDIR), so
-#      `rm -rf /tmp/build` is fine while `rm -rf /var/data` is not.
+#   2. any other absolute, ~/ or $HOME/ path -- blocked unless under a
+#      temp root (/tmp, /private/tmp, /var/folders, /private/var/folders,
+#      $TMPDIR), so `rm -rf /tmp/build` is fine while `rm -rf /var/data`
+#      is not;
+#   3. a relative path -- resolved against the session's working directory
+#      (the input cwd) and each `cd` before it in the command, `..`
+#      included, and blocked when the result is outside the project, the
+#      repository the session is in and the temp roots, so `cd /var && rm
+#      -rf data` and `rm -rf ../../data` are refused like `rm -rf
+#      /var/data`, while `cd src && rm -rf build` runs. After a `cd` it
+#      cannot follow (`cd "$D"`, `cd -`, popd) a relative target asks. A
+#      target that starts with a variable is not resolved.
 # Both read RMCMD, the command without its data (#218, #205): quoted
 # heredoc bodies, literal commit messages and gh bodies are left out, a
 # backtick ends a segment, and a redirect target (`grep -n rm x >
@@ -445,10 +463,191 @@ if [[ -z "$BLOCKED" ]]; then
             case "$_arg" in
                 /tmp/?* | /private/tmp/?* | /var/folders/?* | /private/var/folders/?*) ;;
                 '$TMPDIR'/?* | '${TMPDIR}'/?*) ;;
-                /*) BLOCKED="Destructive rm command on an absolute path outside the temp directories ($_arg)" ;;
+                /* | '~'/?* | '$HOME'/?* | '${HOME}'/?*)
+                    BLOCKED="Destructive rm command on an absolute path outside the temp directories ($_arg)"
+                    ;;
             esac
         done
     done < <(grep -oE '(^|[^[:alnum:]_.-])rm[[:space:]]+[^;&|`]*' <<<"$RMCMD" || true)
+fi
+
+# rm_rel_awk: rule 3 above. Reads RMCMD and prints one line per relative
+# rm target and directory it may run in: "R <resolved path> <target>", or
+# "U <target>" when the directory is unknown. The directory starts at
+# RM_CWD and follows each cd or pushd; after `&&` the new directory
+# replaces the old one, after any other separator both count, since the
+# cd may have failed or run in a pipeline. A ( ... ) group keeps its
+# directories to itself. rm counts as the command word, also behind a
+# wrapper, find -exec, xargs or the opening quote of an `sh -c` or eval
+# string, also spelled \rm, so `git rm`, `docker rm` and `npm rm` are not
+# read.
+rm_rel_awk() {
+    cat <<'AWK'
+    function norm(p,    n, a, k, m, o, out) {
+        n = split(p, a, "/"); m = 0
+        for (k = 1; k <= n; k++) {
+            if (a[k] == "" || a[k] == ".") continue
+            if (a[k] == "..") { if (m > 0) m--; continue }
+            o[++m] = a[k]
+        }
+        out = ""
+        for (k = 1; k <= m; k++) out = out "/" o[k]
+        return out == "" ? "/" : out
+    }
+    function uq(w) { gsub(/["']/, "", w); return w }
+    function base(w,    n, p) { n = split(w, p, "/"); return n ? p[n] : "" }
+    # A leading $NAME or ${NAME} of t replaced by val.
+    function lead(t, name, val,    l, c) {
+        if (val == "") return t
+        l = length(name)
+        c = substr(t, l + 2, 1)
+        if (substr(t, 1, l + 1) == "$" name && (c == "/" || c == "")) return val substr(t, l + 2)
+        c = substr(t, l + 4, 1)
+        if (substr(t, 1, l + 3) == "${" name "}" && (c == "/" || c == "")) return val substr(t, l + 4)
+        return t
+    }
+    # The directory after `cd t` from d; "?" when it cannot be followed.
+    function cdto(d, t) {
+        if (t == "" || t == "~") return home == "" ? "?" : home
+        if (substr(t, 1, 2) == "~/" && home != "") t = home substr(t, 2)
+        t = lead(t, "HOME", home); t = lead(t, "TMPDIR", tmp)
+        t = lead(t, "CLAUDE_PROJECT_DIR", root); t = lead(t, "PWD", d == "?" ? "" : d)
+        if (t == "-" || t ~ /[]$`*?[{}~]/ || index(t, "\\")) return "?"
+        if (substr(t, 1, 1) == "/") return norm(t)
+        return d == "?" ? "?" : norm(d "/" t)
+    }
+    function setdirs(str) { nd = split(str, D, SUBSEP) }
+    function dirs(   k, str) { str = D[1]; for (k = 2; k <= nd; k++) str = str SUBSEP D[k]; return str }
+    function adddir(d,    k) { for (k = 1; k <= nd; k++) if (D[k] == d) return; D[++nd] = d }
+    BEGIN {
+        cwd = ENVIRON["RM_CWD"]; home = ENVIRON["RM_HOME"]; root = ENVIRON["RM_ROOT"]; tmp = ENVIRON["RM_TMP"]
+        sub(/\/+$/, "", home); sub(/\/+$/, "", tmp)
+        WRAP = "^(sudo|doas|env|command|exec|nohup|nice|time|timeout|builtin|xargs|then|do|else|elif|if|while|until|!)$"
+    }
+    { s = s (NR > 1 ? "\n" : "") $0 }
+    END {
+        # One segment per line, its first character the separator before
+        # it: \001 for &&, \003 and \004 for ( and ), \002 for the rest.
+        gsub(/\n/, "\n\002", s); gsub(/&&/, "\n\001", s); gsub(/\|\||[;&|`]/, "\n\002", s)
+        gsub(/\(/, "\n\003", s); gsub(/\)/, "\n\004", s)
+        nd = 1; D[1] = (cwd == "" ? "?" : norm(cwd)); depth = 0; newd = ""
+        ns = split(s, seg, "\n")
+        for (x = 1; x <= ns; x++) {
+            g = seg[x]; mark = substr(g, 1, 1)
+            if (mark == "\001" || mark == "\002" || mark == "\003" || mark == "\004") g = substr(g, 2)
+            else mark = "\002"
+            # The cd before this segment: certain after &&, else possible.
+            if (newd != "") {
+                if (mark == "\001") setdirs(newd)
+                else { nn = split(newd, N, SUBSEP); for (k = 1; k <= nn; k++) adddir(N[k]) }
+                newd = ""
+            }
+            if (mark == "\003") stack[++depth] = dirs()
+            if (mark == "\004" && depth > 0) setdirs(stack[depth--])
+            if (nd > 16) { nd = 1; D[1] = "?" }
+            nw = split(g, w, /[ \t]+/)
+            i = 1
+            while (i <= nw) {
+                # The command word, without a backslash (\rm): past
+                # wrappers, their options, numbers and durations (nice 5,
+                # timeout 9s), assignments and the value of `sudo -u
+                # <name>`.
+                c = ""
+                for (; i <= nw; i++) {
+                    t = uq(w[i]); gsub(/\\/, "", t)
+                    if (t == "" || t == "{" || t == "{}" || t ~ WRAP || t ~ /^[A-Za-z_][A-Za-z0-9_]*=/ || t ~ /^[0-9.]+[smhd]?$/) continue
+                    if (t ~ /^-/) { if (t ~ /^-[ugCh]$/) i++; continue }
+                    c = base(t); break
+                }
+                if (c == "") break
+                i++
+                if (c == "cd" || c == "pushd") {
+                    t = ""
+                    for (; i <= nw; i++) {
+                        r = w[i]; t = uq(r)
+                        if (t == "" || t ~ /^-[LPe@]+$/ || t == "--") { t = ""; continue }
+                        # A quote the word split left open: a name with a space.
+                        q = r
+                        if (gsub(/"/, "", q) % 2 || gsub(/'/, "", q) % 2) t = "-"
+                        break
+                    }
+                    newd = ""
+                    for (k = 1; k <= nd; k++) newd = newd (k > 1 ? SUBSEP : "") cdto(D[k], t)
+                    break
+                }
+                if (c == "popd") { nd = 1; D[1] = "?"; break }
+                if (c == "rm") {
+                    dd = 0
+                    for (; i <= nw; i++) {
+                        t = uq(w[i])
+                        if (t ~ /[<>]/) { if (t ~ /^[0-9&]*[<>][<>|]*$/) i++; continue }
+                        if (!dd && t == "--") { dd = 1; continue }
+                        if (t == "" || (!dd && t ~ /^-/) || t ~ /^[\/~$]/) continue
+                        for (k = 1; k <= nd; k++) {
+                            if (D[k] == "?") printf "U\t%s\n", t
+                            else printf "R\t%s\t%s\n", norm(D[k] "/" t), t
+                        }
+                    }
+                    break
+                }
+                # Another command: one it runs may follow (find -exec rm,
+                # sh -c 'rm ...', eval "cd ...").
+                for (; i <= nw; i++) {
+                    t = uq(w[i])
+                    if (t ~ /^(-c|eval|-exec|-execdir|-ok|-okdir)$/) { i++; break }
+                }
+            }
+        }
+    }
+AWK
+}
+# rm_inside <path>: 0 when the resolved <path> lies in the project (the
+# root itself included, as `rm -rf .` there is a relative delete), in the
+# repository the session's cwd is in (a worktree outside the project
+# root), or under a temp root.
+_rm_wt=""
+_rm_wt_done=0
+rm_inside() {
+    local p="$1" r
+    case "$p" in
+        /tmp/?* | /private/tmp/?* | /var/folders/?* | /private/var/folders/?*) return 0 ;;
+    esac
+    r="${TMPDIR:-}"
+    r="${r%/}"
+    [[ -n "$r" && "$r" == /?* && "$p" == "$r"/?* ]] && return 0
+    if [[ "$_rm_wt_done" -eq 0 ]]; then
+        _rm_wt_done=1
+        _rm_wt="$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null)" || _rm_wt=""
+    fi
+    for r in "$LROOT" "$LREAL" "$_rm_wt"; do
+        r="${r%/}"
+        [[ -n "$r" ]] || continue
+        [[ "$p" == "$r" || "$p" == "$r"/* ]] && return 0
+    done
+    return 1
+}
+RM_UNKNOWN=""
+if [[ -z "$BLOCKED" ]] && grep -qE '(^|[^[:alnum:]_.-])rm[[:space:]]' <<<"$RMCMD"; then
+    # From the cwd's real path when it resolves: rm_inside knows the
+    # project root by both spellings (/tmp and /private/tmp).
+    _rm_cwd="$(cd "$CWD" 2>/dev/null && pwd -P)" || _rm_cwd="$CWD"
+    _rm_hit=""
+    while IFS=$'\t' read -r _k _p _a; do
+        case "$_k" in
+            U) [[ -n "$RM_UNKNOWN" ]] || RM_UNKNOWN="$_p" ;;
+            R)
+                if [[ -z "$_rm_hit" ]] && ! rm_inside "$_p"; then
+                    _rm_hit="$_a (resolves to $_p)"
+                fi
+                ;;
+        esac
+    # $TMPDIR in a cd is temp by its name, as in rule 2: unset here, it
+    # resolves to a stand-in under /tmp.
+    done < <(RM_CWD="$_rm_cwd" RM_HOME="${HOME:-}" RM_ROOT="$LROOT" RM_TMP="${TMPDIR:-/tmp/TMPDIR}" \
+        awk "$(rm_rel_awk)" <<<"$RMCMD")
+    if [[ -n "$_rm_hit" ]]; then
+        BLOCKED="Destructive rm command on a path outside the project and the temp directories: $_rm_hit"
+    fi
 fi
 
 # Force push. The refusal names what to do instead (#313).
@@ -521,13 +720,9 @@ fi
 # is stronger than a question (#130). defer_ask keeps the first reason.
 ASK=""
 defer_ask() { [[ -n "$ASK" ]] || ASK="$1"; }
-
-if [[ -z "$DEGRADED" ]]; then
-    CWD="$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null || true)"
-else
-    CWD="$(raw_field cwd || true)"
+if [[ -n "$RM_UNKNOWN" ]]; then
+    defer_ask "this rm names the relative path $RM_UNKNOWN after a cd this check cannot follow, so it cannot tell whether the path is outside the project and the temp directories; confirm it"
 fi
-[[ -n "$CWD" ]] || CWD="$LROOT"
 
 # Bulk staging (#71): with policy git.block_bulk_staging on, refuse a
 # `git add` that stages everything or a whole directory, so an untracked
@@ -1247,9 +1442,8 @@ MUTATE_INTERP="$VERB_START"'(python[0-9.]*|perl|ruby|node|deno|bun)[[:space:]]+(
 # file it searches (#205).
 MUTATE_TOOL="$VERB_START"'sort[[:space:]]+([^;&|]*[[:space:]])?(-[a-zA-Z]*o|--output)|'"$VERB_START"'rg[[:space:]]+([^;&|]*[[:space:]])?--pre([=[:space:]]|$)'
 # The command with path spellings normalized, lowercased. The project root
-# is stripped as given and as its real path (/tmp vs /private/tmp, a
+# is stripped as given and as its real path (LREAL: /tmp vs /private/tmp, a
 # symlinked checkout; #165).
-LREAL="$(cd "$LROOT" 2>/dev/null && pwd -P)" || LREAL=""
 # shellcheck disable=SC2016  # $PWD is literal command text here
 normalize() { printf '%s\n' "$1" | awk -v root="$LROOT" -v rroot="${LREAL:-$LROOT}" '
     function strip(s, p,    i, out) {

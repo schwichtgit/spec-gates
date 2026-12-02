@@ -50,7 +50,9 @@ spec-gates uses four of them:
 - `PreToolUse(Bash)` → `validate-bash.sh`: refuses destructive commands
   (`rm` of root, home or a path outside the temp directories, read from
   the command without its data: quoted heredoc bodies not fed to a shell,
-  literal commit messages and `gh` bodies, redirect targets; force push
+  literal commit messages and `gh` bodies, redirect targets; a relative
+  target counts as the path it resolves to, see "Relative `rm` targets";
+  force push
   with `-f`, `--force`, `--force-with-lease`, `--mirror` or a `+ref`
   refspec, read as push arguments and not from the value of `-o` or
   `--push-option`, so a merge request description that says `--force`
@@ -166,6 +168,25 @@ installed. The hooks read their input from standard input itself, whether
 Claude Code passes it on a pipe or on a UNIX socket; an input that cannot
 be read asks in the file, command and PR hooks, and the two format hooks
 report it and exit 1 without formatting.
+
+**Relative `rm` targets.** An absolute, `~/` or `$HOME/` target of `rm`
+outside the temp directories (`/tmp`, `/private/tmp`, `/var/folders`,
+`$TMPDIR`) is refused. A relative target is resolved first: from the
+session's working directory (the hook input `cwd`), through each `cd` or
+`pushd` before it in the same command, with `..` applied. The result is
+refused when it lies outside the project root, the repository the
+session's working directory is in (a worktree elsewhere) and the temp
+directories. So `cd /var && rm -rf data` and `rm -rf ../../data` are
+refused like `rm -rf /var/data`, while `cd src && rm -rf build` runs.
+After `cd <dir>;` without `&&` both directories count, since the `cd`
+may have failed. A `cd` the hook cannot follow (`cd "$D"`, `cd -`,
+`popd`, a quoted name with a space) makes a later relative target ask.
+The limits: paths are resolved as text, so a symlink is not followed; a
+target that starts with a variable (`rm -rf "$D/x"`) is not resolved;
+and `rm` is read as the command word, behind a wrapper such as `sudo`,
+after `find -exec` or `xargs`, and at the start of an `sh -c` or `eval`
+string. Scratch work belongs under `mktemp -d`, where deleting is
+allowed.
 
 **Key files without a prompt.** A command that names a key file
 (`*.pem`, `*.key`, `id_rsa*` and the rest of the forbidden-name list)
