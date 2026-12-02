@@ -98,7 +98,11 @@ nothing is checked.
      `ci:<step>` hold for a step the pipeline runs is stale and fails, and
      an unknown id gets a `[rec]`. A hold for a step the pipeline lacks is
      a `[rec]` naming the check CI gives up (exit code unchanged); for
-     `pr`, `project.sh --check` prints the step on its own.
+     `pr`, `project.sh --check` prints the step on its own. A `pr` step
+     that runs `pr-check.sh` and never sets `GATES_RUNTIME_DIR` gets a
+     `[rec]` too: it judges a pull request with that pull request's own
+     copy of the rules, where the template's step runs the base
+     revision's.
    - **Agent hooks**: each projected hook must be executable (Claude Code
      runs them by path).
    - **Attestations**: `.specify/gates/` and its `attestations.jsonl`

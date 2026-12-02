@@ -1629,6 +1629,13 @@ gives up (for `pr`: PR titles, descriptions and Protected-Change
 declarations are not checked in CI); the `pr` step can be added on its
 own (see "Adopting only the pr step" above).
 
+Any live line that calls `pr-check.sh` counts as the `pr` step. A step
+that calls the checkout's copy and never sets `GATES_RUNTIME_DIR` judges
+a pull request by the rules that pull request carries, so one that edits
+the message rules or the secret scan passes its own check. Doctor prints
+a `[rec]` for it, not a failure: copy the template's `pr` step, which
+runs the base revision's runtime.
+
 The check reads files, so it has limits. Read as live: a GitHub
 `if:`, `continue-on-error:` or event filter (`branches:`, `paths:`)
 computed by an expression or narrowing the trigger; conditional GitLab

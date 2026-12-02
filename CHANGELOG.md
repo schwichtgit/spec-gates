@@ -249,7 +249,6 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   line paired its backticks wrongly: a later span fell outside any span
   and was refused as the standalone product name, while the same two
   spans in the other order passed. The path rule now stops at a backtick.
-
 - **The AI-branding rules judge prose, not quoted code** (found
   downstream). A branding term was refused inside an inline code span, a
   fenced code block and a link target, and the standalone product name
@@ -259,7 +258,6 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   fence are still judged, and an attribution ("generated with", "written
   by" and the like) is refused inside code as before. No allow phrase is
   added by default.
-
 - **The GitLab pr step can skip the description of a bot's MR by source
   branch** (found downstream). The template detects a bot by
   `GITLAB_USER_LOGIN`, so a bot that runs under a person's access token
@@ -270,7 +268,6 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   declarations and the secret scan still are. Set it only with a
   protected-branch rule on the prefix. To adopt it, copy the block from
   the template into your pipeline file.
-
 - **The docs name every index-reading command for
   `GATES_GIT_INDEX_FILE`** (found downstream). The README and How it
   works gave only `git diff --cached`. A project gate that runs
@@ -279,18 +276,24 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   the repository's index, not the commit's, under `git commit -a` and
   `git commit <paths>`. This also completes the 0.5.1 upgrade note, which
   names `git diff --cached` only.
-
 - **README "Upgrade" runs `specify integration upgrade` without
   `--force` first** (found downstream). A plain run renders the gates
   skills in the current format and keeps a customized managed file;
   `--force` overwrites it and is needed only when the old format remains.
   Spec Kit CLI 1.4.4 and later exit non-zero when no integration is
   installed.
-
 - **README "Upgrade" says that `project.sh` in one worktree updates the
   hook stubs of every worktree** (found downstream). The stubs live in
   the common git directory. The stub stays compatible with older
   runtimes: it runs the hook the checked-out branch projected.
+- **Doctor flags a pr step that judges a pull request with its own
+  runtime** (found downstream). Any CI line that calls `pr-check.sh`
+  counts as the `pr` step, so a project-owned gates job that runs the
+  checkout's copy was reported as complete, although a pull request that
+  edits the message rules or the secret scan then passes its own check.
+  Doctor prints a `[rec]` when the pipelines run `pr-check.sh` and never
+  set `GATES_RUNTIME_DIR`; the exit code is unchanged. README "Upgrade"
+  says to copy the template's `pr` step to get base-branch judging.
 
 ## 0.6.1 — 2026-11-05
 

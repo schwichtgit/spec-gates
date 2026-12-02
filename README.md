@@ -564,9 +564,16 @@ edits that are not held, stale holds, and CI pipelines missing a template
 step (`gates`, `canary`, `pr`). A `ci:<step>` line in `.upgrade-holds`
 records a deliberate omission and is reported as a `[rec]` naming the
 check CI gives up; for `pr`, `project.sh` prints the step to add on its
-own. The gates step counts only when doctor can prove it runs and fails
-the pipeline: `bash .specify/gates/verify.sh --boundary ci` as a whole
-command on a push or pull request trigger. The full rules are in
+own. A project-owned gates job that calls `.specify/gates/pr-check.sh`
+directly counts as the `pr` step, but it does not get base-branch
+judging: the merge request's own copy of the runtime judges it, so a
+change to the message rules or the secret scan passes its own check.
+Only the template's `pr` step extracts the base revision's runtime and
+runs it through `GATES_RUNTIME_DIR`; copy that step. Doctor prints a
+`[rec]` for a `pr` step without it. The gates step counts only when
+doctor can prove it runs and fails the pipeline:
+`bash .specify/gates/verify.sh --boundary ci` as a whole command on a
+push or pull request trigger. The full rules are in
 [How it works](docs/how-it-works.md#local-edits-survive-upgrades).
 `/speckit.gates.upgrade` walks through the same steps in Claude Code.
 

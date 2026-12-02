@@ -683,6 +683,12 @@ if declare -f gates_ci_missing >/dev/null 2>&1 && [[ -d "$PROJECT_ROOT/.specify/
         # A ci: hold is judged like a file hold: an id the template lacks is
         # a stray line, a hold for a step the pipeline runs is stale.
         CI_PRESENT="$(gates_ci_present "$PROJECT_ROOT")"
+        # A pr step that runs the checkout's own pr-check.sh is present,
+        # and judges a pull request by the rules that pull request carries:
+        # a nudge, since the step still checks every other one.
+        if declare -f gates_ci_pr_own_copy >/dev/null 2>&1 && gates_ci_pr_own_copy "$PROJECT_ROOT"; then
+            echo "${REC}the CI pr step runs pr-check.sh without GATES_RUNTIME_DIR, so a pull request is judged by its own copy of the rules, not the base branch's — copy the template's pr step (.specify/extensions/gates/ci/), which runs the base revision's runtime"
+        fi
         if [[ -n "$CI_ACKS" ]]; then
             while IFS= read -r cid; do
                 if [[ -z "$(gates_ci_step_re "$cid")" ]]; then
