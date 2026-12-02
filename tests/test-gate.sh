@@ -1474,6 +1474,38 @@ expect_has "a walk outside a gate command ignores an inherited boundary (exit 0)
     "$(cd "$MT" && GATES_BOUNDARY=ci mt_run --walk)" "EXIT=0"
 expect_has "a walk from another project's gate command ignores its boundary (exit 0)" \
     "$(GATES_BOUNDARY=ci GATES_GATE_ROOT="$WORKDIR" mt_run --walk)" "EXIT=0"
+# The check mode called directly (#370), as a project gate or a custom
+# command may: in a gate run at git or ci a missing tool fails it too.
+mt_check() { # [VAR=value...]: formatter-dispatch.sh --check on the fixture; the output, then EXIT=<code>
+    local rc=0
+    env PATH="$MT_PATH" "$@" bash "$MT/.specify/gates/lib/formatter-dispatch.sh" --check \
+        --tool prettier --project-root "$MT" 2>&1 || rc=$?
+    echo "EXIT=$rc"
+}
+printf '{ "devDependencies": { "prettier": "3.0.0" } }\n' >"$MT/package.json"
+for b in git ci; do
+    OUT="$(mt_check GATES_BOUNDARY="$b" GATES_GATE_ROOT="$MT")"
+    expect_has "direct --check in a $b gate run: a missing tool fails it (exit 1)" "$OUT" "EXIT=1"
+    expect_has "direct --check in a $b gate run: the install step is named" "$OUT" \
+        "gates: prettier is enabled in the policy but not installed (node_modules/.bin or PATH); install it: npm ci"
+done
+expect_has "direct --check in an agent gate run: exit 0" "$(mt_check GATES_BOUNDARY=agent GATES_GATE_ROOT="$MT")" "EXIT=0"
+expect_has "direct --check by hand: exit 0" "$(mt_check)" "EXIT=0"
+expect_has "direct --check from another project's gate run: exit 0" \
+    "$(mt_check GATES_BOUNDARY=ci GATES_GATE_ROOT="$WORKDIR")" "EXIT=0"
+mv "$MT/README.md" "$MT/README.txt"
+expect_has "direct --check with nothing to check stays 0 at ci" \
+    "$(mt_check GATES_BOUNDARY=ci GATES_GATE_ROOT="$MT")" "EXIT=0"
+mv "$MT/README.txt" "$MT/README.md"
+# Through verify.sh: a project gate that calls the check mode fails at ci
+# and passes at agent.
+jq '.hooks["verify-quality"] = { "orchestrator": "custom", "severity": "error", "custom_command": "true",
+    "gates": { "fmt": { "command": "bash .specify/gates/lib/formatter-dispatch.sh --check --tool prettier --project-root ." } } }' \
+    "$MT/.specify/gates/policy.json" >"$MT/policy.tmp" && mv "$MT/policy.tmp" "$MT/.specify/gates/policy.json"
+OUT="$(mt_run --boundary ci)"
+expect_has "a project gate calling --check fails at ci (exit 2)" "$OUT" "EXIT=2"
+expect_has "a project gate calling --check: the gate is named failed" "$OUT" "  [fail] fmt"
+expect_has "a project gate calling --check passes at agent" "$(mt_run --boundary agent)" "  [pass] fmt"
 
 echo ""
 echo "$PASS passed, $FAIL failed, $SKIP skipped ($TOTAL total)"

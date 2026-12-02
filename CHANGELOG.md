@@ -22,7 +22,7 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   after a `cd` the hook cannot follow (`cd "$D" && rm -rf build`) asks.
   Put scratch work under `mktemp -d`, where deleting is allowed (#350).
 - **Install the linters the policy enables before the first commit and in
-  CI.** A linter with `include` globs in the policy that is not installed
+  CI** (#365). A linter with `include` globs in the policy that is not installed
   used to be reported `[skipped]` and the gate passed. At the git and ci
   boundaries its gate now fails, whatever the linter's severity, and the
   failure names the install step when `package.json` lists the tool:
@@ -32,7 +32,7 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   a linter, remove its `include` from the policy. The agent boundary still
   skips it, and a project gate's `skip_at` works as before.
 - **`pre-commit` refuses a commit of a file that also has unstaged
-  changes.** Stage the rest (`git add`) or set it aside
+  changes** (#366). Stage the rest (`git add`) or set it aside
   (`git stash push --keep-index`) and commit again. A partial commit of
   one file (`git add -p`, `git commit -p`) is exactly the refused case:
   stash the unstaged part first. `git commit -a` and `git commit <paths>`
@@ -111,34 +111,34 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   `--delete`, `--repo`, `--push-option`, `--force-with-lease`, ...); a
   `git push` long option that is ambiguous or unknown asks.
 - **`GATES_TIMELINE` and `GATES_PROGRESS` in a directory that does not
-  exist yet keep their first lines** (found downstream). `verify.sh` now
+  exist yet keep their first lines** (#363, found downstream). `verify.sh` now
   creates the file's directory when the run starts. Before, the first
   append failed and the file was dropped for the run, so a timeline in a
   `reports/` directory a later gate creates came out empty. A file that
   still cannot be written is named before the first gate, not after it.
 - **A job-wide `GATES_TIMELINE` no longer records the canaries' planted
-  failures** (found downstream). `canary.sh`, and so `doctor.sh --canary`
+  failures** (#364, found downstream). `canary.sh`, and so `doctor.sh --canary`
   and `project.sh`, unsets `GATES_TIMELINE` and `GATES_PROGRESS` for its
   own runs. `pr-check.sh` never read them.
-- **The tree-drift warning names the paths** (found downstream). Below
-  `gates: warning: the gate judges the working tree, not this commit`,
-  `pre-commit` lists the changed and the untracked paths, the first five
-  of each, then `and N more`.
 - **A linter the policy enables but that is not installed fails at git
-  and ci** (found downstream). In a worktree without `node_modules`,
+  and ci** (#365, found downstream). In a worktree without `node_modules`,
   `pre-commit` printed `[skipped] prettier -- prettier not installed` and
   the commit passed. See Upgrading. A custom command that calls
   `verify.sh --walk` without `--boundary` takes the boundary of the run
   it is part of.
 - **A file staged in one state and changed afterwards is not committed
-  past the gate** (found downstream). The quality gate judges the working
+  past the gate** (#366, found downstream). The quality gate judges the working
   tree, so a file staged unformatted and then formatted passed
   `pre-commit` and failed the same check in CI. `pre-commit` now refuses
   when a file in the commit also has unstaged changes, names the files,
   and a new `staged` canary proves it. Gating the index itself is not
   built. See Upgrading.
+- **The tree-drift warning names the paths** (#367, found downstream). Below
+  `gates: warning: the gate judges the working tree, not this commit`,
+  `pre-commit` lists the changed and the untracked paths, the first five
+  of each, then `and N more`.
 - **A failed proof in a checkout without its tool install names the
-  install step** (found downstream). In a new linked worktree `project.sh`
+  install step** (#368, found downstream). In a new linked worktree `project.sh`
   exited 1 because the canary for a linter the policy enables found no
   `node_modules`, which read like a broken upgrade. The canary's outcome
   now ends with the step (`install it in this checkout: npm ci`), and
@@ -146,13 +146,19 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   `node_modules` (`npm ci`) or a `uv.lock` but no `.venv` (`uv sync`).
   `doctor` names the step for a missing linter too.
 - **`doctor` reports a tool on PATH that differs from the project's pin**
-  (found downstream). The git hooks resolve their tools from the PATH of
+  (#369, found downstream). The git hooks resolve their tools from the PATH of
   the shell that commits, so a commit outside the pinned toolchain ran the
   linters on a stale node. For node and for each linter the policy
   enables, `doctor` prints a `[rec]` when the version it resolves differs
   from an exact pin (`package-lock.json`, mise, `.tool-versions`). The
   parity gate already fails a run on a linter that differs; node was
   compared nowhere.
+- **`formatter-dispatch.sh --check` called directly fails on a missing
+  tool at git and ci** (#370). A project gate or custom command that calls
+  the check mode itself got exit 0 when the tool was not installed, so its
+  gate passed without the check having run. In a gate run at the git or
+  ci boundary it now exits 1 and names the install step; at the agent
+  boundary, by hand, and with nothing to check it still exits 0.
 
 ## 0.6.1 — 2026-11-05
 

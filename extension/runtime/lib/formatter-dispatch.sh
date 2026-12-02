@@ -230,10 +230,14 @@ format_file() {
 #                         --project-root <dir>
 #
 # Expands the tool's include globs (minus its exclude globs) to a file list and
-# runs the tool in check mode. Exit 0 = clean, nothing to check, or the tool is
-# not installed (the metadata line then says skipped=not-installed, and
-# verify.sh fails the gate at git and ci and skips it at agent); nonzero =
-# the tool reported problems. bash 3.2-safe (no globstar, no mapfile).
+# runs the tool in check mode. Exit 0 = clean or nothing to check; nonzero =
+# the tool reported problems. A tool that has files to check but is not
+# installed (the metadata line then says skipped=not-installed) exits 1 in
+# a gate run at the git or ci boundary, naming the install step, so a
+# project gate or custom command that calls this directly fails as the
+# built-in walk does (#370); anywhere else it exits 0, and verify.sh
+# reports its own walk's gate skipped. bash 3.2-safe (no globstar, no
+# mapfile).
 # ---------------------------------------------------------------------------
 
 # Print the project-relative paths (NUL-separated) that match <tool>'s include
@@ -375,6 +379,21 @@ _gates_install_step() { # <binname> <root>
     fi
 }
 
+# Does a missing tool fail this check? In a command of a gate run on
+# <root> at the git or ci boundary: verify.sh exports the boundary as
+# GATES_BOUNDARY and gives each gate command GATES_GATE_ROOT. A call by
+# hand, at the agent boundary (a missing tool must never lock the agent
+# in), or on another root (a fixture checked from an accept block, which
+# inherits the outer run's boundary) does not.
+_gates_missing_tool_fails() { # <root>
+    case "${GATES_BOUNDARY:-}" in
+        git | ci) ;;
+        *) return 1 ;;
+    esac
+    [[ -n "${GATES_GATE_ROOT:-}" ]] || return 1
+    [[ "$(cd "$1" 2>/dev/null && pwd -P)" == "$(cd "$GATES_GATE_ROOT" 2>/dev/null && pwd -P)" ]]
+}
+
 # Machine-readable check-mode metadata, consumed by verify.sh for the
 # attestation record (feature 001). One line on stderr; `bin` is last so a
 # path containing spaces cannot corrupt the other fields.
@@ -418,6 +437,7 @@ _gates_check_tool() { # <tool> <root>
         echo "gates: $step" >&2
         printf '##gates-fail## %s\n' "$step"
         _gates_emit_meta "$tool" "$binname" "$count" 0 "not-installed" ""
+        _gates_missing_tool_fails "$root" && return 1
         return 0
     fi
 

@@ -767,7 +767,7 @@ run_gate() { # name severity cmd...
     elif [[ -n "$WATCH_S" && ( "$rc" -eq 126 || "$rc" -eq 127 ) ]]; then
         result="fail"; reason="command not found or not executable"
         [[ -n "$summary" ]] || summary="$reason"
-    elif [[ "$rc" -eq 0 && -n "$skipped" && "$MISSING_TOOL_FAILS" == "1" ]]; then
+    elif [[ -n "$skipped" && "$MISSING_TOOL_FAILS" == "1" ]]; then
         result="fail"; reason="$binname not installed"
     elif [[ "$rc" -eq 0 && -n "$skipped" ]]; then
         result="skipped"; reason="$binname not installed"

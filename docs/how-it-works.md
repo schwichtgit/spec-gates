@@ -823,7 +823,10 @@ custom command to include the built-in checks; doctor recommends it
 when a `custom_command` or a project gate calls `lib/formatter-dispatch.sh`,
 directly or one level down: in the `npm`, `pnpm` or `yarn` script the
 command runs, or in a project file the command or that script names
-(`bash scripts/quality.sh`). Deeper calls go unreported. Inside a gate run it joins that run's lock and prints one
+(`bash scripts/quality.sh`). Deeper calls go unreported. A direct
+`formatter-dispatch.sh --check` call in a gate run at git or ci exits 1
+when its tool has files to check but is not installed, naming the
+install step, as the walk's own gate fails there. Inside a gate run it joins that run's lock and prints one
 `##gates-fail##` line for its first failure, so the calling gate's
 summary names the failing file. A walk started from inside a walk
 refuses (exit `1`): the walk never runs the orchestrator, so a
