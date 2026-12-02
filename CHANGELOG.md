@@ -271,6 +271,15 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   protected-branch rule on the prefix. To adopt it, copy the block from
   the template into your pipeline file.
 
+- **The docs name every index-reading command for
+  `GATES_GIT_INDEX_FILE`** (found downstream). The README and How it
+  works gave only `git diff --cached`. A project gate that runs
+  `git ls-files`, `git ls-files -s`, `git write-tree` or
+  `git grep --cached` needs the same `GIT_INDEX_FILE` prefix, or it reads
+  the repository's index, not the commit's, under `git commit -a` and
+  `git commit <paths>`. This also completes the 0.5.1 upgrade note, which
+  names `git diff --cached` only.
+
 ## 0.6.1 — 2026-11-05
 
 ### Upgrading

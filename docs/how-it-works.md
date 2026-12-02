@@ -789,7 +789,10 @@ To see what a commit holds, read the index git uses for it, which
 `verify.sh` exports its absolute path as `GATES_GIT_INDEX_FILE`
 (outside a hook, the repository's own index), and
 `GIT_INDEX_FILE="$GATES_GIT_INDEX_FILE" git diff --cached --name-only`
-lists exactly the committed files.
+lists exactly the committed files. The same goes for anything else that
+reads the index: `git ls-files`, `git ls-files -s`, `git write-tree` and
+`git grep --cached` need the same prefix, or they read the repository's
+own index and miss a path the commit adds.
 
 **Project gates.** A project declares its own checks next to whatever
 the orchestrator runs, under `hooks.verify-quality.gates`, an object

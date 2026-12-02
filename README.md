@@ -82,6 +82,10 @@ project root without git's per-repository variables (`GIT_DIR`,
 cannot touch this one, even from a linked worktree. To read the files a
 commit holds, use the index `verify.sh` names:
 `GIT_INDEX_FILE="$GATES_GIT_INDEX_FILE" git diff --cached --name-only`.
+That holds for every command that reads the index, not only
+`git diff --cached`: `git ls-files`, `git ls-files -s`, `git write-tree`
+and `git grep --cached` read the repository's own index without it, and
+under `git commit -a` or `git commit <paths>` that is not the commit's.
 Details in [How it works](docs/how-it-works.md#one-entrypoint).
 
 **When a gate fails.** Its report line names the first and last line of
