@@ -116,8 +116,8 @@ BLOCKED=""
 # changes files; a redirect is read from BCMD, so `grep x > <protected
 # path>` still asks. A command whose quoting the tokenizer cannot follow
 # exactly, or that also runs a shell, eval or xargs, is left as it is.
-# mode=f serves the force-push rules instead: it blanks only the value of
-# a `git push` -o or --push-option (FCMD below). mode=k serves the
+# mode=f serves the force-push rules: besides that text it blanks the value
+# of a `git push` -o or --push-option (FCMD below). mode=k serves the
 # secret-file question: it blanks only the key path an ssh, scp, sftp or
 # curl command takes as its identity (KCMD below).
 inert_awk() {
@@ -129,8 +129,8 @@ inert_awk() {
     # command substitution other than the quoted heredoc, a heredoc, a
     # comment) and a command that feeds a shell, eval or xargs print the
     # command unchanged.
-    # mode=f: only the value of a `git push` -o / --push-option blanked,
-    # which is text for the server, not a push argument.
+    # mode=f: as mode=b, and the value of a `git push` -o / --push-option
+    # blanked, which is text for the server, not a push argument.
     # mode=k: only the identity file of ssh, scp or sftp (-i <path>,
     # -o IdentityFile=<path>, before the destination) and the client
     # certificate or key of curl (--cert, --key, -E <path>) blanked: the
@@ -221,8 +221,8 @@ inert_awk() {
             if (pend) pend = 0
             else if (wt ~ /^(-C|-c|--git-dir|--work-tree|--namespace)$/) pend = 1
             else if (wt !~ /^-/) sub_ = wt
-        } else if (mode == "f") {
-            if (cmd == "git" && sub_ == "push") o = pushopt(o)
+        } else if (mode == "f" && sub_ == "push") {
+            o = pushopt(o)
         } else if (mode == "k") {
             o = keyopt(o)
         } else if (sub_ == "commit" && wlit) {
@@ -659,10 +659,12 @@ A human can run the force push outside the agent. With git.allow_force_with_leas
 git push --force-with-lease <remote> <branch> to a branch other than main, master and the
 remote's default branch is allowed."
 # FCMD: the command with the value of each `git push` -o / --push-option
-# blanked: a merge request description that says "--force" forces nothing.
-# Only where the tokenizer follows the quoting and the command starts no
-# shell; otherwise FCMD is the command as written, and the text match
-# below still refuses (`bash -c "git push --force"`).
+# and each literal commit message or gh text blanked: a merge request
+# description or a commit message that says "git push --force" forces
+# nothing. Only where the tokenizer follows the quoting and the command
+# starts no shell; otherwise FCMD is the command as written, and the text
+# match below still refuses (`bash -c "git commit -m 'git push --force'"`
+# is not inert text).
 FCMD="$COMMAND"
 if [[ "$COMMAND" == *push* ]]; then
     FCMD="$(printf '%s\n' "$COMMAND" | awk -v mode=f "$INERT_AWK")"

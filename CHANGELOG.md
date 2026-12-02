@@ -59,6 +59,12 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   from a `cd` in the command, was refused with only "cannot read". The
   refusal now says that the file must exist before the command runs and
   names the directory a relative path is resolved from.
+- **A commit message that names a force push is not one** (found
+  downstream). `git commit -m "... git push --force ..."` was refused as
+  a force push. The force-push rules now read the command without
+  literal commit messages and `gh` bodies, as the protected-path rules
+  already do. A push beside the message, and the text of a `bash -c`
+  string, still count.
 
 ## 0.6.1 — 2026-11-05
 

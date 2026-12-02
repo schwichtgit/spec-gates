@@ -2880,6 +2880,25 @@ if [[ "$PR_OK" -eq 0 ]]; then
         "gh pr create --title 'fix: x' --body-file $WORKDIR/bf-none.md"
 fi
 
+echo ""
+echo "=== force push: a commit message that names one forces nothing ==="
+# The literal message of a git commit and the literal body or title of a
+# gh command are text (#195): the force-push rules read the command
+# without them. A push beside the message still counts, and so does the
+# text of a shell string, which is not inert.
+printf '%s' '{ "hooks": {} }' >"$FW/w/.specify/gates/policy.json"
+for c in 'git commit -m "docs: never git push --force to main"' "git commit -m 'note: git push -f is refused' && git push origin feat/x" \
+    'git commit --message="fix: git push --force handling"' 'git commit -m "docs: git push origin +main explained"' \
+    'gh pr create --title "fix: x" --body "run git push --force by hand"'; do
+    check "force-push text in a message allowed: $c" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$FW/w' '$HOOKS/validate-bash.sh' 2>/dev/null); rc=\$?; [[ \$rc -eq 0 ]] && ! grep -q 'permissionDecision' <<<\"\$out\"" _ "$(fw_payload "$c")"
+done
+# shellcheck disable=SC2016  # literal command text under test
+for c in 'git commit -m "feat: x" && git push --force origin feat/x' 'git commit -m "feat: x"; git push -f origin feat/x' \
+    "bash -c \"git commit -m 'run git push --force now'\"" 'git commit -m "$(echo git push --force now)"' \
+    'git commit -m "feat: $X git push --force y"'; do
+    fw_check "a force push beside or outside a literal message still refused: $c" 2 "$c"
+done
+
 # ===========================================================================
 # The covering script (feature 007, spec.cover.script) is protected like the
 # policy at every boundary, whatever protected_files.extra says: the agent
