@@ -250,6 +250,16 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   and was refused as the standalone product name, while the same two
   spans in the other order passed. The path rule now stops at a backtick.
 
+- **The AI-branding rules judge prose, not quoted code** (found
+  downstream). A branding term was refused inside an inline code span, a
+  fenced code block and a link target, and the standalone product name
+  inside a fenced block, so a description that quoted a command or linked
+  a repository failed. Both checks now skip inline spans, closed fenced
+  blocks and inline link targets. Link text, bare URLs and an unclosed
+  fence are still judged, and an attribution ("generated with", "written
+  by" and the like) is refused inside code as before. No allow phrase is
+  added by default.
+
 ## 0.6.1 — 2026-11-05
 
 ### Upgrading
