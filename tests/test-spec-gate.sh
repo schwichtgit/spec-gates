@@ -986,6 +986,14 @@ expect_contains "a created tree is named by its top" "$OUT" "ignored files modif
 OUT="$(mindblock ignrename '  mv cache/sub/g cache/sub/h')"
 expect_contains "a rename in an ignored directory blocks the run" "$OUT" "EXIT=2"
 expect_contains "the old name is named" "$OUT" "cache/sub/g"
+OUT="$(mindblock ignswap '  rm cache/data
+  mkdir cache/data')"
+expect_contains "a file replaced by a directory of its name is named" "$OUT" \
+    "ignored files modified: cache/data (changed"
+OUT="$(mindblock ignswapback '  rmdir cache/sub/deep 2>/dev/null || rm -rf cache/sub/deep
+  : >cache/sub/deep')"
+expect_contains "a directory replaced by a file of its name is named" "$OUT" \
+    "ignored files modified: cache/sub/deep (changed"
 OUT="$(mindblock ignchmod '  chmod 700 cache')"
 expect_contains "chmod of an ignored directory is named as the directory" "$OUT" \
     "ignored files modified: cache (changed"

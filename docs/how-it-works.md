@@ -1207,7 +1207,8 @@ tool gates and before `parity`:
    its own name, so an exempt file there does not fail the block and a
    deleted file still does. A file created and removed again within the
    block leaves nothing to report. The directory itself is named when
-   its mode or owner changed.
+   its mode or owner changed and no entry came or went in the same
+   block; a mode change next to one is not seen.
    Writes inside a nested repository or worktree (a directory below the
    root with its own `.git`, such as an agent's worktree under an ignored
    `.claude/worktrees/`) are left out of the ignored-files check by

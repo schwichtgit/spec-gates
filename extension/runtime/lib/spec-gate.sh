@@ -565,21 +565,28 @@ gates_spec_ignored_roots() { # <root> <state>
 }
 
 # Every name under the ignored roots of <state>, sorted, one per line in
-# <state>.ent (a newline in a name becomes "?"). Names only, no stat and no
-# hash. Comparing two listings tells which entries a block created or
-# deleted inside a directory that is ignored as a whole: the directory's own
-# ctime only says that some entry came or went (gates_spec_ignored_writes).
-# A .git is listed and not descended into; its parent is a nested
-# repository.
+# <state>.ent (a newline in a name becomes "?"), a directory with a
+# trailing slash. Names and that one bit of type, no stat and no hash.
+# Comparing two listings tells which entries a block created or deleted
+# inside a directory that is ignored as a whole, or replaced by a directory
+# of the same name: the directory's own ctime only says that some entry
+# came or went (gates_spec_ignored_writes). A .git is listed and not
+# descended into; its parent is a nested repository.
 gates_spec_ignored_list() { # <root> <state>
     local root="$1" state="$2"
     gates_spec_ignored_roots "$root" "$state" >"$state.roots" || return 1
     : >"$state.ent" || return 1
     if [[ -s "$state.roots" ]]; then
         # shellcheck disable=SC2016  # expanded by the inner sh
-        (cd "$root" && xargs -0 sh -c 'find "$@" -print0 -name .git -prune' sh \
+        # find prints a directory twice; the pair becomes one "name/" line.
+        (cd "$root" && xargs -0 sh -c \
+            'find "$@" -print0 -type d -print0 -name .git -prune' sh \
             <"$state.roots" 2>/dev/null || true) |
-            LC_ALL=C tr '\n\0' '?\n' | LC_ALL=C sort -u >"$state.ent" || return 1
+            LC_ALL=C tr '\n\0' '?\n' | LC_ALL=C sort |
+            awk 'NR > 1 && $0 == prev { dir = 1; next }
+                NR > 1 { print prev (dir ? "/" : "") }
+                { prev = $0; dir = 0 }
+                END { if (NR > 0) print prev (dir ? "/" : "") }' >"$state.ent" || return 1
     fi
     rm -f "$state.roots"
 }
@@ -650,17 +657,20 @@ gates_spec_ignored_writes() { # <root> <state> <marker> <before>
             done
         fi
     fi
-    # Names in one listing only. Those below a nested repository of either
+    # Names in one listing only, or listed as a file in one and as a
+    # directory in the other. Those below a nested repository of either
     # listing are left out first (the repository itself stays in: removing
     # or creating one counts), then the excluded ones, then everything
     # below a name that is itself reported.
     if [[ ! -f "$before.ent" || ! -f "$state.ent" ]]; then
         printf 'ign\t%s\n' "(listing unavailable)"
     else
-        LC_ALL=C sort "$before.ent" "$state.ent" | LC_ALL=C uniq -u >"$state.found"
+        LC_ALL=C sort "$before.ent" "$state.ent" | LC_ALL=C uniq -u |
+            sed 's|/$||' | LC_ALL=C sort -u >"$state.found"
         if [[ -s "$state.found" ]]; then
             awk '
                 FILENAME != diff {
+                    sub(/\/$/, "")
                     if ($0 ~ /\/\.git$/) nest[substr($0, 1, length($0) - 5)] = 1
                     next
                 }
