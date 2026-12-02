@@ -1182,11 +1182,14 @@ tool gates and before `parity`:
    (its store, locks and write-ahead log, #327); what an agent edits
    under `.claude/` on purpose, such as settings or skills, stays
    checked. A `.gitignore` entry is no substitute, since ignored files
-   are checked too. One
-   limit: inside a directory that is ignored as a whole, a new or deleted
-   entry also changes the directory, and that change still counts, since
-   it may be a deleted file; exempt such a directory through
-   `spec.snapshot_exclude` if an editor works in it.
+   are checked too. Inside a directory that is ignored as a whole, a new
+   or deleted entry also changes the directory itself. The directory is
+   not reported for that: the names under it are compared before and
+   after the block, and each entry that came or went is reported under
+   its own name, so an exempt file there does not fail the block and a
+   deleted file still does. A file created and removed again within the
+   block leaves nothing to report. The directory itself is named when
+   its mode or owner changed.
    Writes inside a nested repository or worktree (a directory below the
    root with its own `.git`, such as an agent's worktree under an ignored
    `.claude/worktrees/`) are left out of the ignored-files check by

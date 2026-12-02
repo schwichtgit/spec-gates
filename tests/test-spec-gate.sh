@@ -929,6 +929,77 @@ OUT="$(isoblock agentsettings '  mkdir -p .claude
   touch .claude/settings.json')"
 expect_contains "a block writing .claude/settings.json still fails (#327)" "$OUT" "EXIT=2"
 
+# A directory that is ignored as a whole is one ignored root, and an entry
+# that comes or goes inside it moves the directory's own ctime. The
+# directory is not named for that: the entries are, each under its own
+# name, so the excludes apply to them (found downstream: a memory plugin's
+# temporary file in a nested, ignored .claude/ failed the block as
+# "ignored files modified: skills/x/.claude").
+mindfix() { # <name>: an isofix fixture with an ignored skills/x/.claude/
+    local d="$WORKDIR/iso-$1"
+    isofix "$d"
+    printf 'skills/x/.claude/\n' >>"$d/.gitignore"
+    mkdir -p "$d/skills/x/.claude" "$d/cache/sub/deep"
+    : >"$d/skills/x/.claude/mind.mv2.lock"
+    : >"$d/skills/x/.claude/settings.local.json"
+    : >"$d/cache/sub/deep/f"
+    : >"$d/cache/sub/g"
+    git -C "$d" add -A
+    git -C "$d" -c user.email=b@test -c user.name=baseline commit -qm ignore --no-verify
+}
+mindblock() { # <name> <block-body>
+    local d="$WORKDIR/iso-$1"
+    mindfix "$1"
+    # shellcheck disable=SC2016  # literal backticks and a %s placeholder
+    printf -- '- [x] T001 Must leave the repository alone\n\n  ```accept\n%s\n  ```\n' "$2" \
+        | mkfeature "$d" 500-iso Complete
+    gate_out "$d"
+}
+OUT="$(mindblock mindchurn '  touch skills/x/.claude/mind.tmp
+  rm skills/x/.claude/mind.tmp')"
+expect_contains "an excluded entry that came and went in an ignored directory passes" "$OUT" "EXIT=0"
+OUT="$(mindblock mindkeep '  touch skills/x/.claude/mind.tmp')"
+expect_contains "an excluded entry created in an ignored directory passes" "$OUT" "EXIT=0"
+OUT="$(mindblock mindcreate '  touch skills/x/.claude/mind.tmp skills/x/.claude/settings.json')"
+expect_contains "a file created next to it is named, not the directory" "$OUT" \
+    "ignored files modified: skills/x/.claude/settings.json)"
+OUT="$(mindblock minddelete '  touch skills/x/.claude/mind.tmp
+  rm skills/x/.claude/mind.tmp skills/x/.claude/settings.local.json')"
+expect_contains "a file deleted next to it is named, not the directory" "$OUT" \
+    "ignored files modified: skills/x/.claude/settings.local.json)"
+OUT="$(mindblock igndelfile '  rm cache/data')"
+expect_contains "block deleting a file in an ignored directory blocks the run" "$OUT" \
+    "ignored files modified: cache/data)"
+OUT="$(mindblock igndeltree '  rm -rf cache/sub')"
+expect_contains "a deleted tree is named by its top" "$OUT" "ignored files modified: cache/sub)"
+OUT="$(mindblock ignmktree '  mkdir -p cache/new/deep')"
+expect_contains "a created tree is named by its top" "$OUT" "ignored files modified: cache/new)"
+OUT="$(mindblock ignrename '  mv cache/sub/g cache/sub/h')"
+expect_contains "a rename in an ignored directory blocks the run" "$OUT" "EXIT=2"
+expect_contains "the old name is named" "$OUT" "cache/sub/g"
+OUT="$(mindblock ignchmod '  chmod 700 cache')"
+expect_contains "chmod of an ignored directory is named as the directory" "$OUT" \
+    "ignored files modified: cache)"
+OUT="$(mindblock ignbackdir '  rm cache/data
+  touch -t 200001010000 cache')"
+expect_contains "backdating the directory does not hide a deleted file" "$OUT" "cache/data"
+# A nested repository is left out with what is under it (#263); removing it
+# is still a change of the ignored directory around it.
+D="$WORKDIR/iso-nestedrm"
+mindfix nestedrm
+git init -q "$D/cache/inner"
+: >"$D/cache/inner/f"
+# shellcheck disable=SC2016  # literal backticks
+printf -- '- [x] T001 Must leave the repository alone\n\n  ```accept\n%s\n  ```\n' \
+    '  touch cache/inner/new; rm cache/inner/f' | mkfeature "$D" 500-iso Complete
+OUT="$(gate_out "$D")"
+expect_contains "entries coming and going inside a nested repo do not count (#263)" "$OUT" "EXIT=0"
+# shellcheck disable=SC2016  # literal backticks
+printf -- '- [x] T001 Must leave the repository alone\n\n  ```accept\n%s\n  ```\n' \
+    '  rm -rf cache/inner' | mkfeature "$D" 500-iso Complete
+OUT="$(gate_out "$D")"
+expect_contains "removing a nested repo is named" "$OUT" "ignored files modified: cache/inner)"
+
 # Issue #302: a pipe reader that exits early fails the block under
 # pipefail with the writer's 141; the failure names SIGPIPE. The writer
 # exits 141 itself: a runner that ignores SIGPIPE (GitHub Actions does,
