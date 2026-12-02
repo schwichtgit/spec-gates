@@ -63,6 +63,16 @@ gates:
     # goes by the user who started the pipeline (GITLAB_USER_LOGIN): a
     # pipeline a person starts or retries checks the description. Put your
     # bots' user names in bots.
+    # A bot that runs under a person's access token has that person's
+    # login, and is not detected this way. For that case, put the prefix of
+    # the bot's source branches in bot_branches (for example
+    # "renovate/"; several are separated by spaces). The description of an
+    # MR from such a branch of this project is then not checked either; an
+    # MR from a fork never matches. Whoever may push a branch picks its
+    # name, so set this only with a protected-branch rule (for example
+    # renovate/*) that lets no one but the bot's account push or create a
+    # branch under the prefix (the person whose token the bot uses still
+    # can). Empty, the default, matches nothing.
     - |
       set -e
       bots="renovate-bot dependabot"
@@ -72,6 +82,17 @@ gates:
           export CI_MERGE_REQUEST_DESCRIPTION="" CI_MERGE_REQUEST_DESCRIPTION_IS_TRUNCATED=false
           ;;
       esac
+      bot_branches=""
+      set -f
+      for p in $bot_branches; do
+        case "${CI_MERGE_REQUEST_SOURCE_PROJECT_ID:-fork}:${CI_MERGE_REQUEST_SOURCE_BRANCH_NAME:-}" in
+          "${CI_MERGE_REQUEST_PROJECT_ID:-none}:$p"*)
+            echo "pr-check: the source branch ${CI_MERGE_REQUEST_SOURCE_BRANCH_NAME} has the bot branch prefix $p; its description (quoted release notes) is not checked"
+            export CI_MERGE_REQUEST_DESCRIPTION="" CI_MERGE_REQUEST_DESCRIPTION_IS_TRUNCATED=false
+            ;;
+        esac
+      done
+      set +f
       base="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
       if [ -z "$base" ]; then
         bash .specify/gates/pr-check.sh

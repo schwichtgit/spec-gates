@@ -337,6 +337,17 @@ gates_ci_pr_snippet() { # <github|gitlab|jenkins>
                 '          ;;' \
                 '      esac' \
                 '      base="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"' \
+                '      bot_branches=""' \
+                '      set -f' \
+                '      for p in $bot_branches; do' \
+                '        case "${CI_MERGE_REQUEST_SOURCE_PROJECT_ID:-fork}:${CI_MERGE_REQUEST_SOURCE_BRANCH_NAME:-}" in' \
+                '          "${CI_MERGE_REQUEST_PROJECT_ID:-none}:$p"*)' \
+                '            echo "pr-check: the source branch ${CI_MERGE_REQUEST_SOURCE_BRANCH_NAME} has the bot branch prefix $p; its description (quoted release notes) is not checked"' \
+                '            export CI_MERGE_REQUEST_DESCRIPTION="" CI_MERGE_REQUEST_DESCRIPTION_IS_TRUNCATED=false' \
+                '            ;;' \
+                '        esac' \
+                '      done' \
+                '      set +f' \
                 '      if [ -z "$base" ]; then' \
                 '        bash .specify/gates/pr-check.sh' \
                 '      elif git cat-file -e "$base:.specify/gates/pr-check.sh" 2>/dev/null; then' \

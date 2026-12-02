@@ -129,6 +129,45 @@ for src in template snippet; do
     fi
 done
 
+# A bot that runs under a person's access token has that person's login.
+# The GitLab pr script can treat a source-branch prefix as bot-written:
+# opt-in (bot_branches is empty as shipped), a prefix and not a substring,
+# literal, and only for a branch of the MR's own project (a fork picks any
+# branch name). The part of the script before the base logic is run here,
+# under sh as GitLab runs it, with a description to blank.
+if grep -qxF '      bot_branches=""' <<<"$GL_TPL_BLOCK"; then
+    pass "gitlab template ships with no bot branch prefix"
+else
+    fail "gitlab template ships with a bot branch prefix set"
+fi
+bot_desc() { # <bot_branches> <login> <source project> <target project> <branch> -> the description pr-check would read
+    local head
+    head="$(awk '/^      base=/ { exit } { print }' <<<"$GL_TPL_BLOCK" | sed "s|^      bot_branches=\"\"\$|      bot_branches=\"$1\"|")"
+    # shellcheck disable=SC2016  # sh expands the variable, not this shell
+    (cd "$REPO_ROOT" && env -i PATH="$PATH" GITLAB_USER_LOGIN="$2" \
+        CI_MERGE_REQUEST_SOURCE_PROJECT_ID="$3" CI_MERGE_REQUEST_PROJECT_ID="$4" \
+        CI_MERGE_REQUEST_SOURCE_BRANCH_NAME="$5" CI_MERGE_REQUEST_DESCRIPTION="release notes" \
+        sh -c "$head"$'\n''printf "read=%s\n" "$CI_MERGE_REQUEST_DESCRIPTION"' 2>/dev/null | sed -n 's/^read=//p')
+}
+bot_case() { # <name> <expected description> <bot_desc args...>
+    local name="$1" want="$2" got
+    shift 2
+    got="$(bot_desc "$@")"
+    if [[ "$got" == "$want" ]]; then pass "$name"; else fail "$name (description read: '$got')"; fi
+}
+bot_case "gitlab: no prefix configured, a bot-named branch is checked" "release notes" "" alice 7 7 renovate/mise-1.x
+bot_case "gitlab: a configured prefix skips the description" "" "renovate/ deps/" alice 7 7 renovate/mise-1.x
+bot_case "gitlab: the second configured prefix skips it too" "" "renovate/ deps/" alice 7 7 deps/mise-1.x
+bot_case "gitlab: another branch is checked" "release notes" "renovate/ deps/" alice 7 7 feat/parser
+bot_case "gitlab: the prefix inside a branch name is checked" "release notes" "renovate/ deps/" alice 7 7 feat/renovate/x
+bot_case "gitlab: a fork's branch under the prefix is checked" "release notes" "renovate/ deps/" alice 9 7 renovate/mise-1.x
+bot_case "gitlab: no project ids, the branch is checked" "release notes" "renovate/ deps/" alice "" "" renovate/mise-1.x
+# The script runs from the repository root, where * would expand to docs,
+# tests and the rest: a prefix is text, never a pattern.
+bot_case "gitlab: a wildcard prefix does not expand to file names" "release notes" "*" alice 7 7 docs/mise-1.x
+bot_case "gitlab: a pattern character in a prefix is literal" "release notes" "renovat?/" alice 7 7 renovate/mise-1.x
+bot_case "gitlab: a bot user's MR is still skipped by login" "" "" renovate-bot 7 7 feat/parser
+
 # Every template installs the tools the gate resolves (#138): the pinned,
 # checksum-verified shellcheck through the projected installer, and the
 # lockfile linters. Comment lines (# and //) do not count.

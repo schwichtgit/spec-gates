@@ -260,6 +260,17 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   by" and the like) is refused inside code as before. No allow phrase is
   added by default.
 
+- **The GitLab pr step can skip the description of a bot's MR by source
+  branch** (found downstream). The template detects a bot by
+  `GITLAB_USER_LOGIN`, so a bot that runs under a person's access token
+  was not detected and its quoted release notes failed the message
+  rules. The pr script has a new `bot_branches` list, empty by default:
+  the description of an MR from a branch of the same project that starts
+  with a listed prefix is not checked; title, commits, Protected-Change
+  declarations and the secret scan still are. Set it only with a
+  protected-branch rule on the prefix. To adopt it, copy the block from
+  the template into your pipeline file.
+
 ## 0.6.1 — 2026-11-05
 
 ### Upgrading
