@@ -21,6 +21,19 @@ TOTAL=0
 WORKDIR="$(mktemp -d 2>/dev/null || mktemp -d -t gates-contract-test)"
 trap '[[ -n "${GATES_KEEP_TMP:-}" ]] || { [[ -n "${WORKDIR:-}" && -d "$WORKDIR" ]] && rm -rf "$WORKDIR"; }' EXIT
 
+# The baselines below enable shellcheck, and at ci a linter the policy
+# enables but that is not installed fails its gate. This suite tests the
+# contract, not the linter: on a host without shellcheck a stub that
+# passes every file stands in for it.
+if ! command -v shellcheck >/dev/null 2>&1; then
+    mkdir -p "$WORKDIR/stub-bin"
+    # shellcheck disable=SC2016  # the stub's own text
+    printf '#!/bin/sh\n[ "$1" = --version ] && echo "version: 0.0.0"\nexit 0\n' >"$WORKDIR/stub-bin/shellcheck"
+    chmod +x "$WORKDIR/stub-bin/shellcheck"
+    PATH="$WORKDIR/stub-bin:$PATH"
+    export PATH
+fi
+
 expect() { # <name> <actual> <wanted>
     TOTAL=$((TOTAL + 1))
     if [[ "$2" == "$3" ]]; then

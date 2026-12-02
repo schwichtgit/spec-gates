@@ -1038,6 +1038,18 @@ expect "--dry-run plans a skipped gate and names the skip" \
 # either (or the spec or parity gate) could not pass once bad.md is fixed.
 echo ""
 echo "=== verify.sh --walk ==="
+# The walk fixtures enable shellcheck, and at git a linter the policy
+# enables but that is not installed fails its gate. These checks are about
+# the walk, not the linter: on a host without shellcheck a stub that
+# passes every file stands in for it, for this section.
+WALK_SAVED_PATH="$PATH"
+if ! command -v shellcheck >/dev/null 2>&1; then
+    mkdir -p "$WORKDIR/walk-stub"
+    # shellcheck disable=SC2016  # the stub's own text
+    printf '#!/bin/sh\n[ "$1" = --version ] && echo "version: 0.0.0"\nexit 0\n' >"$WORKDIR/walk-stub/shellcheck"
+    chmod +x "$WORKDIR/walk-stub/shellcheck"
+    PATH="$WORKDIR/walk-stub:$PATH"
+fi
 DW="$WORKDIR/walk"
 WALK_POL='{ "hooks": { "prettier": { "include": ["**/*.md"], "severity": "error" },
     "shellcheck": { "include": ["**/*.sh"], "severity": "error" },
@@ -1136,6 +1148,7 @@ expect "--walk at agent under a held lock defers only the walk tools" \
 kill "$FAKE" 2>/dev/null || true
 wait "$FAKE" 2>/dev/null || true
 rm -rf "$DW/.specify/gates/.lock"
+PATH="$WALK_SAVED_PATH"
 
 # --- test_severity (feature 006, US4): the task orchestrator's test step ---
 # A fake task on PATH: `task lint` passes, `task test` fails.
