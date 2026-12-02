@@ -43,6 +43,25 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   `spec.cover` script vouches for the block at commit. The agent run
   reports the paths as a `[warn] spec` line instead. For files another
   process writes, add them to `spec.snapshot_exclude` (#362).
+- **`timeout_s` now counts CPU seconds.** `spec.timeout_s`, a project
+  gate's `timeout_s` and `gate_timeout_s` keep their names, defaults and
+  ranges, but are enforced with `ulimit -t` instead of a wall clock. A
+  block or gate that waits or sleeps is no longer cut at `timeout_s` but
+  at the hang guard (ten times the value, at least 300 s of wall-clock
+  time, not configurable). The limit is per process, and the threads of
+  one process share it: a multi-threaded command that stayed under
+  `timeout_s` of wall-clock time can now exceed it in CPU time, so raise
+  the value if a gate fails with `used more than <N>s of CPU time`.
+- **Reports gain the result `inconclusive`.** Anything that parses
+  `verify.sh --json` or the attestation must accept it: gate `status` /
+  `result` `inconclusive`, block result `inconclusive`, feature outcome
+  `enforced-inconclusive`, the counts `inconclusive` (`--json`, always
+  present) and `spec.inconclusive` / `blocks_inconclusive` (attestation,
+  when not zero), and exit code `3` (also the attestation's `exit`) for a
+  run with no failure but an inconclusive gate. The text summary line
+  ends with `inconclusive=N` only when N is not zero. A block over its
+  CPU budget keeps the block result `timeout`; its reason now reads
+  `used more than <N>s of CPU time`. `--dry-run` says `CPU time limit`.
 
 ### Fixed
 
@@ -193,6 +212,19 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   that the block or another process wrote the files and names
   `spec.snapshot_exclude` with the path as an example entry. Tracked
   and untracked changes fail at every boundary, as before.
+- **A loaded machine no longer fails a correct accept block or project
+  gate** (found downstream). The limits were wall-clock, so a block that
+  passes in 10 s failed with `timeout after 30s at load 60` when the host
+  was busy. `timeout_s` is now a CPU time budget the kernel enforces
+  (`ulimit -t`); over it the criterion fails with
+  `used more than <N>s of CPU time`. Wall-clock time remains as a hang
+  guard only, and a block or gate it stops is `inconclusive`, not failed:
+  the Stop hook lets the agent stop and warns, naming the criterion;
+  pre-commit refuses the commit and CI is red, each saying inconclusive
+  rather than failed in the report, the summary line, `--json`, the
+  timeline and the attestation. The covering script's
+  `spec.cover.timeout_s` stays wall-clock: its timeout only makes the
+  block run.
 
 ## 0.6.1 — 2026-11-05
 

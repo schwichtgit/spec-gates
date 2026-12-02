@@ -66,7 +66,12 @@ line per gate and accept block as it ends (timeline) or starts and ends
 
 `0` = every gate green, `1` = internal error (a bad argument, a missing or
 invalid policy: no gate ran, and the validator's errors are printed),
-`2` = at least one gate failed. On an invalid policy, report the errors and
+`2` = at least one gate failed, `3` = no gate failed but at least one is
+`inconclusive`: a project gate or an accept block had no result at its
+wall-clock hang guard and was stopped (`timeout_s` itself counts CPU
+seconds, and exceeding it is a failure). Report an inconclusive gate as
+not passed and not failed, name it, and run the gate again rather than
+changing code for it; the commit and CI gates refuse it. On an invalid policy, report the errors and
 stop; do not edit the policy to fix it, that is the user's change.
 
 With `--json`, an exit-`1` refusal still prints one object on stdout, next

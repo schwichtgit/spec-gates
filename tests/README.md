@@ -64,8 +64,9 @@ the hooks execute under macOS `/bin/bash`.
   `--accept` runs incomplete features informationally without changing the
   exit code; a `Complete` feature blocks on a failing block (SC-001) or an
   unchecked task (SC-002), naming both; every line counts (errexit and
-  pipefail, the `!` rule and its heredoc exception); timeout and mutation
-  detection (never auto-reverted), including git config, hooks, refs,
+  pipefail, the `!` rule and its heredoc exception); the CPU budget, the
+  hang guard (inconclusive, tested with a blocked read, not a sleep) and
+  mutation detection (never auto-reverted), including git config, hooks, refs,
   ignored files and processes left running; `severity`/`include`/
   `exclude`/`enabled`/`snapshot_exclude` policy knobs; the
   `GATES_SPEC_EXEC` recursion guard; blocks run without git's hook

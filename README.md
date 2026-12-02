@@ -60,7 +60,7 @@ available via `/speckit.gates.ci github --protect`.
 
 **Your own checks, as gates.** Lint, type checks, tests with a coverage
 floor or a manifest validator join the built-in checks as named gates in
-the policy, each reported on its own and run under a time limit. A slow
+the policy, each reported on its own and run under a CPU time limit. A slow
 one can stay out of the Stop hook; CI still runs it, and the parity gate
 proves it did:
 
@@ -193,10 +193,14 @@ Enforcement follows the feature's own completion claim, read from
   changes that.
 - **`**Status**: Complete`** — the claim is enforced. Any unchecked
   `- [ ]` task or failing accept block fails the run, naming the feature,
-  the task or criterion, and the cause (exit code, `timeout after <N>s`
-  with the 1-minute load average where it can be read,
+  the task or criterion, and the cause (exit code,
+  `used more than <N>s of CPU time`,
   or a mutation — blocks are read-only by contract and never
-  auto-reverted). The read-only check covers the working tree, git
+  auto-reverted). `spec.timeout_s` counts CPU seconds, so a loaded machine
+  does not fail a correct block; one with no result at the wall-clock
+  hang guard is stopped and reported `inconclusive`, which lets the agent
+  stop with a warning and is refused, as not passed, at commit and in
+  CI. The read-only check covers the working tree, git
   config and hooks, `HEAD` and refs, and gitignored files; work in a
   sibling worktree does not count. Ignored files are part of it because
   a block that builds into `dist/` makes its result depend on what an
@@ -205,7 +209,7 @@ Enforcement follows the feature's own completion claim, read from
   change does not fail the criterion: the run reports the paths once,
   as a `[warn] spec` line. At commit and in CI it fails as a mutation.
   A block that leaves a process running
-  at its time limit fails too. Outside a git work tree blocks fail closed. What the check
+  at the hang guard fails too. Outside a git work tree blocks fail closed. What the check
   covers, and its limits, is in
   [How it works](docs/how-it-works.md#spec-conformance-acceptance-criteria-as-executable-gates).
   Enforced blocks run at every boundary (each agent Stop, each commit
@@ -354,8 +358,8 @@ its enforcement frontmatter — one registry, two consumers.
 - **Standard POSIX tools** (`awk`, `sed`, `grep`, `cmp`, `mkfifo`,
   `sha256sum` or `shasum`): `project.sh` refuses to run without `cmp` and
   a SHA-256 tool, the contract gate cannot verify its pin without a
-  SHA-256 tool, and `doctor` fails when either is missing. The time limits
-  of accept blocks, project gates and `hooks.local.d` rules wait on a
+  SHA-256 tool, and `doctor` fails when either is missing. The wall-clock
+  limits of accept blocks, project gates and `hooks.local.d` rules wait on a
   FIFO: without `mkfifo` such a block, gate or rule fails, naming it.
 - **Node** with the linters your policy uses (default: **prettier**,
   **markdownlint-cli2**). Pin them in `package.json` so local and CI agree.
