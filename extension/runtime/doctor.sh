@@ -372,7 +372,9 @@ else
         elif [[ -n "$(tool_bin "$bin")" ]]; then
             echo "${OK}$hook ($bin)"
         else
-            echo "${BAD}$hook ($bin) — enabled in policy but not installed; the gate will skip it"
+            step=""
+            declare -f _gates_install_step >/dev/null 2>&1 && step="$(_gates_install_step "$bin" "$PROJECT_ROOT")"
+            echo "${BAD}$hook ($bin) — enabled in policy but not installed; the gate fails at git and ci, and is skipped at agent${step:+ (install it: $step)}"
             MISSING=$((MISSING + 1))
         fi
     done

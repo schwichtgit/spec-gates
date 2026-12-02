@@ -348,13 +348,14 @@ its enforcement frontmatter — one registry, two consumers.
   FIFO: without `mkfifo` such a block, gate or rule fails, naming it.
 - **Node** with the linters your policy uses (default: **prettier**,
   **markdownlint-cli2**). Pin them in `package.json` so local and CI agree.
-  A linter the policy enables but the host lacks does not block anything
-  by itself: every boundary passes with that gate reported `[skipped]`.
-  `doctor` and the canary suite fail on it, and the CI templates run the
-  canary suite, so a CI job without the linter fails. A new clone or
-  worktree has no `node_modules`: install there (`npm ci`) before its
-  first commit, or a custom command or accept block that calls a linter
-  fails the commit.
+  A linter the policy enables but the host lacks fails its gate at the
+  git and ci boundaries, naming the install step where the project's
+  files give one (`install it: npm ci`): a check the policy requires did
+  not run. At the agent boundary the gate is reported `[skipped]` and the
+  session can end, since a missing tool never locks the agent in.
+  `doctor` and the canary suite fail on it too. A new clone or worktree
+  has no `node_modules`: install there (`npm ci`) before its first
+  commit.
 - **shellcheck** if you lint shell. Its findings change between releases
   (0.9.0 reports SC2015 where 0.11.0 does not), so declare the version in
   `mise.toml` (`[tools]` `shellcheck = "0.11.0"`, or the version

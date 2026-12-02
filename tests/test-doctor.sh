@@ -93,7 +93,7 @@ if ! command -v prettier >/dev/null 2>&1; then
     D="$WORKDIR/missing"
     project "$D" '{ "hooks": { "prettier": {"include":["**/*.md"],"orchestrator":"none","severity":"error"} } }' no
     expect "enabled-but-missing linter -> exit 1" "$(run_doctor "$D")" 1
-    if grep -q "enabled in policy but not installed" "$D/out.txt"; then
+    if grep -q "enabled in policy but not installed; the gate fails at git and ci, and is skipped at agent$" "$D/out.txt"; then
         echo "PASS: names the gap"
         PASS=$((PASS + 1))
     else

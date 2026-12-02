@@ -252,7 +252,10 @@ refuses every commit while `verify.sh` cannot run, `pr-check.sh` and
 `verify.sh` in CI exit with an error, and the Write/Edit and Bash hooks
 keep working in raw mode. Only a red gate, never a missing tool, refuses
 a stop, and only the first one: the agent's next stop is let through
-(see `Stop` above).
+(see `Stop` above). A linter the policy enables but that is not installed
+follows the same rule: its gate is `[skipped]` at the agent boundary and
+fails at git and ci, with the install step where `package.json` lists
+the tool (`npm ci`).
 
 **Project rules.** A project adds its own refusals as scripts in
 `.specify/gates/hooks.local.d/<hook>/` for `protect-files`,

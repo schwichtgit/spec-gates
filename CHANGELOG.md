@@ -21,6 +21,16 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   `rm -rf $HOME/dir`, which passed before, are refused too. An `rm`
   after a `cd` the hook cannot follow (`cd "$D" && rm -rf build`) asks.
   Put scratch work under `mktemp -d`, where deleting is allowed (#350).
+- **Install the linters the policy enables before the first commit and in
+  CI.** A linter with `include` globs in the policy that is not installed
+  used to be reported `[skipped]` and the gate passed. At the git and ci
+  boundaries its gate now fails, whatever the linter's severity, and the
+  failure names the install step when `package.json` lists the tool:
+  `prettier is enabled in the policy but not installed`, then
+  `install it: npm ci`. In a new clone or linked worktree run that step
+  before committing; in CI install before the gates step. To stop running
+  a linter, remove its `include` from the policy. The agent boundary still
+  skips it, and a project gate's `skip_at` works as before.
 
 ### Fixed
 
@@ -107,6 +117,12 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   `gates: warning: the gate judges the working tree, not this commit`,
   `pre-commit` lists the changed and the untracked paths, the first five
   of each, then `and N more`.
+- **A linter the policy enables but that is not installed fails at git
+  and ci** (found downstream). In a worktree without `node_modules`,
+  `pre-commit` printed `[skipped] prettier -- prettier not installed` and
+  the commit passed. See Upgrading. A custom command that calls
+  `verify.sh --walk` without `--boundary` takes the boundary of the run
+  it is part of.
 
 ## 0.6.1 — 2026-11-05
 

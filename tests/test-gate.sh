@@ -1390,6 +1390,78 @@ expect "timeline.sh: the variable is unset after init" "$TLU" "unset|"
 expect "timeline.sh: tabs, newlines and returns in fields become spaces" \
     "$(cat "$WORKDIR/tl-unit.tsv")" "a b${TAB}ci${TAB}1${TAB}2${TAB}pass${TAB}x y z"
 
+# --- a walk tool the policy enables but that is not installed ---
+# At git and ci the gate fails, whatever its severity, and names the
+# install step; at agent it is skipped (a missing tool must not lock the
+# agent in), and a run without --boundary keeps the 0.3.6 skip.
+echo ""
+echo "=== enabled tool not installed ==="
+# PATH with each directory that holds <tool> replaced by links to
+# everything else in it, so a globally installed linter does not hide the
+# case.
+path_without() { # <tool>
+    local out="" d shadow n=0
+    local -a dirs
+    IFS=: read -r -a dirs <<<"$PATH"
+    for d in "${dirs[@]}"; do
+        if [[ -n "$d" && -x "$d/$1" ]]; then
+            n=$((n + 1))
+            shadow="$WORKDIR/path-without-$1-$n"
+            mkdir -p "$shadow"
+            ln -s "$d"/* "$shadow"/ 2>/dev/null || true
+            rm -f "$shadow/$1"
+            d="$shadow"
+        fi
+        out="$out${out:+:}$d"
+    done
+    printf '%s\n' "$out"
+}
+MT_PATH="$(path_without prettier)"
+MT="$WORKDIR/missing-tool"
+project "$MT" '{ "hooks": { "prettier": { "include": ["**/*.md"], "severity": "warning" }, "verify-quality": { "orchestrator": "none", "severity": "error" } } }'
+rm -f "$MT/node_modules"
+printf '# Title\n\nBody.\n' >"$MT/README.md"
+printf '{ "devDependencies": { "prettier": "3.0.0" } }\n' >"$MT/package.json"
+mt_run() { # [flag...]: the report, then EXIT=<code>
+    local rc=0
+    PATH="$MT_PATH" CLAUDE_PROJECT_DIR="$MT" bash "$MT/.specify/gates/verify.sh" "$@" 2>&1 || rc=$?
+    echo "EXIT=$rc"
+}
+for b in git ci; do
+    OUT="$(mt_run --boundary "$b")"
+    expect_has "$b: an enabled tool that is not installed fails the run (exit 2)" "$OUT" "EXIT=2"
+    expect_has "$b: the failure names the tool and the install step" "$OUT" \
+        "  [fail] prettier -- prettier is enabled in the policy but not installed (node_modules/.bin or PATH); install it: npm ci"
+done
+expect "ci: the attestation entry is a failure with the fixed reason" \
+    "$(PATH="$MT_PATH" CLAUDE_PROJECT_DIR="$MT" bash "$MT/.specify/gates/verify.sh" --boundary ci --json 2>/dev/null \
+        | jq -r '.attestation.gates[0] | "\(.name):\(.result):\(.reason):\(.checked)"')" \
+    "prettier:fail:prettier not installed:0"
+OUT="$(mt_run --boundary agent)"
+expect_has "agent: still skipped, the run passes (exit 0)" "$OUT" "EXIT=0"
+expect_has "agent: reported skipped with the reason" "$OUT" "  [skipped] prettier -- prettier not installed"
+OUT="$(mt_run 2>&1)"
+expect_has "no --boundary: skipped as in 0.3.6 (exit 0)" "$OUT" "EXIT=0"
+# No package.json entry: no install step is claimed.
+rm -f "$MT/package.json"
+OUT="$(mt_run --boundary ci)"
+expect "ci, no package.json: the failure names no install step" \
+    "$(grep -c 'not installed (node_modules/.bin or PATH)$' <<<"$OUT")/$(grep -c 'install it:' <<<"$OUT")" "2/0"
+# A custom command that runs the walk without --boundary takes the
+# boundary of the run it is part of.
+jq '.hooks["verify-quality"] = { "orchestrator": "custom", "severity": "error", "custom_command": "bash .specify/gates/verify.sh --walk" }' \
+    "$MT/.specify/gates/policy.json" >"$MT/policy.tmp" && mv "$MT/policy.tmp" "$MT/.specify/gates/policy.json"
+expect_has "a nested walk at ci fails on the missing tool (exit 2)" "$(mt_run --boundary ci)" "EXIT=2"
+expect_has "a nested walk at git fails on the missing tool (exit 2)" "$(mt_run --boundary git)" "EXIT=2"
+expect_has "a nested walk at agent skips it (exit 0)" "$(mt_run --boundary agent)" "EXIT=0"
+# A walk on this root that no gate command of it started (a fixture walked
+# from another run's accept block inherits that run's GATES_BOUNDARY) skips,
+# also when started in the root itself.
+expect_has "a walk outside a gate command ignores an inherited boundary (exit 0)" \
+    "$(cd "$MT" && GATES_BOUNDARY=ci mt_run --walk)" "EXIT=0"
+expect_has "a walk from another project's gate command ignores its boundary (exit 0)" \
+    "$(GATES_BOUNDARY=ci GATES_GATE_ROOT="$WORKDIR" mt_run --walk)" "EXIT=0"
+
 echo ""
 echo "$PASS passed, $FAIL failed, $SKIP skipped ($TOTAL total)"
 [[ "$FAIL" -gt 0 ]] && exit 1

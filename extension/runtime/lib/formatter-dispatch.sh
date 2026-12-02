@@ -231,8 +231,9 @@ format_file() {
 #
 # Expands the tool's include globs (minus its exclude globs) to a file list and
 # runs the tool in check mode. Exit 0 = clean, nothing to check, or the tool is
-# not installed; nonzero = the tool reported problems. bash 3.2-safe (no
-# globstar, no mapfile).
+# not installed (the metadata line then says skipped=not-installed, and
+# verify.sh fails the gate at git and ci and skips it at agent); nonzero =
+# the tool reported problems. bash 3.2-safe (no globstar, no mapfile).
 # ---------------------------------------------------------------------------
 
 # Print the project-relative paths (NUL-separated) that match <tool>'s include
@@ -355,6 +356,25 @@ _gates_tool_bin() { # <binary-name> <root>
     fi
 }
 
+# The command that installs <binname> for the project at <root>, where the
+# project's files name one: the package manager's locked install when
+# package.json lists the tool, the projected installer for shellcheck.
+# Prints nothing when there is no such step.
+_gates_install_step() { # <binname> <root>
+    local binname="$1" root="$2"
+    if [[ -f "$root/package.json" ]] && grep -q "\"$binname\"" "$root/package.json" 2>/dev/null; then
+        if [[ -f "$root/pnpm-lock.yaml" ]]; then
+            printf 'pnpm install --frozen-lockfile\n'
+        elif [[ -f "$root/yarn.lock" ]]; then
+            printf 'yarn install --frozen-lockfile\n'
+        else
+            printf 'npm ci\n'
+        fi
+    elif [[ "$binname" == shellcheck && -f "$root/.specify/gates/install-shellcheck.sh" ]]; then
+        printf 'bash .specify/gates/install-shellcheck.sh\n'
+    fi
+}
+
 # Machine-readable check-mode metadata, consumed by verify.sh for the
 # attestation record (feature 001). One line on stderr; `bin` is last so a
 # path containing spaces cannot corrupt the other fields.
@@ -392,7 +412,11 @@ _gates_check_tool() { # <tool> <root>
         return 0
     fi
     if [[ -z "$bin" ]]; then
-        echo "gates: $binname not installed (node_modules/.bin or PATH); skipping" >&2
+        local step
+        step="$(_gates_install_step "$binname" "$root")"
+        step="$binname is enabled in the policy but not installed (node_modules/.bin or PATH)${step:+; install it: $step}"
+        echo "gates: $step" >&2
+        printf '##gates-fail## %s\n' "$step"
         _gates_emit_meta "$tool" "$binname" "$count" 0 "not-installed" ""
         return 0
     fi

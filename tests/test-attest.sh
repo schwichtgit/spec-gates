@@ -189,9 +189,9 @@ expect "15 runs with max_records=5 -> log holds 5 lines" "$CAP_LINES" 5
 expect "capped log still parses line-by-line" \
     "$(jq -es 'length == 5' <"$DC/.specify/gates/attestations.jsonl" >/dev/null && echo yes || echo no)" yes
 
-# --- 5: a missing tool is skipped, never pass ---
+# --- 5: a missing tool is never pass: skipped at agent, failed at ci ---
 echo ""
-echo "=== missing tool -> skipped (never pass) ==="
+echo "=== missing tool -> skipped at agent, failed at ci (never pass) ==="
 if command -v prettier >/dev/null 2>&1; then
     skip "missing-tool skip check" "a global prettier is on PATH"
 else
@@ -199,9 +199,12 @@ else
     project "$DM" "$NONE_PRETTIER"
     rm -f "$DM/node_modules"
     printf '# Title\n\nBody.\n' >"$DM/README.md"
-    MISS="$(gate_json "$DM" | jq -r '.attestation.gates[0] | "\(.result):\(.checked)"')"
-    expect "absent prettier -> result=skipped, checked=0" "$MISS" "skipped:0"
-    expect "skipped tool does not fail the run" "$(gate "$DM")" 0
+    MISS="$(CLAUDE_PROJECT_DIR="$DM" bash "$DM/.specify/gates/verify.sh" --boundary agent --json 2>/dev/null \
+        | jq -r '.attestation.gates[0] | "\(.result):\(.checked)"')"
+    expect "absent prettier at agent -> result=skipped, checked=0" "$MISS" "skipped:0"
+    MISS="$(gate_json "$DM" | jq -r '.attestation.gates[0] | "\(.result):\(.reason):\(.checked)"')"
+    expect "absent prettier at ci -> result=fail, checked=0" "$MISS" "fail:prettier not installed:0"
+    expect "a missing enabled tool fails the ci run" "$(gate "$DM")" 2
 fi
 
 # --- 6: forged no-op record fails doctor, naming the gate (FR-004) ---

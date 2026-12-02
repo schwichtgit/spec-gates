@@ -11,7 +11,9 @@ set -euo pipefail
 #
 # The parity property — "if the agent boundary passed, git passes; if git
 # passed, CI passes" — holds because every boundary runs THIS script with
-# THIS policy. tests/test-parity.sh asserts it.
+# THIS policy. tests/test-parity.sh asserts it. A linter the policy enables
+# but that is not installed is the one difference by design: the agent
+# boundary reports it skipped, git and ci fail (MISSING_TOOL_FAILS below).
 #
 # Usage:
 #   verify.sh --boundary agent|git|ci [--json] [--dry-run] [--accept <feature|all>]
@@ -117,6 +119,7 @@ fi
 # Every gate command (project gates, the task and custom steps, the walk)
 # can read the boundary it runs at (feature 006, FR-010); "none" is a run
 # without --boundary, at which no skip declaration applies.
+OUTER_BOUNDARY="${GATES_BOUNDARY:-}"
 GATES_BOUNDARY="$BOUNDARY"
 [[ "$BOUNDARY" == "unspecified" ]] && GATES_BOUNDARY="none"
 export GATES_BOUNDARY
@@ -182,6 +185,26 @@ if [[ "$WALK" != "1" && -n "${GATES_GATE_ROOT:-}" ]] \
     && [[ "$(cd "$PROJECT_ROOT" 2>/dev/null && pwd -P)" == "$(cd "$GATES_GATE_ROOT" 2>/dev/null && pwd -P)" ]]; then
     refuse "verify.sh called from inside a gate of the same project; a gate command must not run the full gate suite (use verify.sh --walk for the built-in walk)"
 fi
+
+# A walk tool the policy enables but that is not installed fails the gate
+# at git and ci, whatever its severity: a check the policy requires did
+# not run. At the agent boundary it stays a skip, since a missing tool
+# must never lock the agent in a session, and so does a run without
+# --boundary, which runs as 0.3.6 did (#216). A walk without --boundary
+# that a gate command of this project started (a custom command calling
+# verify.sh --walk) takes the boundary of the run it is part of; a walk on
+# another root (a fixture in an accept block) does not.
+MISSING_TOOL_FAILS=0
+case "$BOUNDARY" in
+    git | ci) MISSING_TOOL_FAILS=1 ;;
+    unspecified)
+        if [[ "$WALK" == "1" && -n "${GATES_GATE_ROOT:-}" ]] \
+            && [[ "$OUTER_BOUNDARY" == "git" || "$OUTER_BOUNDARY" == "ci" ]] \
+            && [[ "$(cd "$PROJECT_ROOT" 2>/dev/null && pwd -P)" == "$(cd "$GATES_GATE_ROOT" 2>/dev/null && pwd -P)" ]]; then
+            MISSING_TOOL_FAILS=1
+        fi
+        ;;
+esac
 
 if ! command -v jq >/dev/null 2>&1; then
     refuse "jq not found — cannot evaluate policy (run /speckit.gates.doctor)"
@@ -732,7 +755,8 @@ run_gate() { # name severity cmd...
     fi
     [[ -n "$bin" && "$bin" == "$PROJECT_ROOT/"* ]] && bin="${bin#"$PROJECT_ROOT"/}"
 
-    # A missing tool is skipped with a reason, never pass (spec edge case).
+    # A missing tool is never a pass (spec edge case): it fails at git and
+    # ci and is skipped with a reason at agent (MISSING_TOOL_FAILS above).
     # The attestation reason carries no tool output: output can quote file
     # contents, which FR-011 keeps out of records.
     # A project gate that timed out or could not start fails whatever its
@@ -743,6 +767,8 @@ run_gate() { # name severity cmd...
     elif [[ -n "$WATCH_S" && ( "$rc" -eq 126 || "$rc" -eq 127 ) ]]; then
         result="fail"; reason="command not found or not executable"
         [[ -n "$summary" ]] || summary="$reason"
+    elif [[ "$rc" -eq 0 && -n "$skipped" && "$MISSING_TOOL_FAILS" == "1" ]]; then
+        result="fail"; reason="$binname not installed"
     elif [[ "$rc" -eq 0 && -n "$skipped" ]]; then
         result="skipped"; reason="$binname not installed"
     elif [[ "$rc" -eq 0 ]]; then
