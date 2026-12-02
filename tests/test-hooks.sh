@@ -2899,6 +2899,29 @@ for c in 'git commit -m "feat: x" && git push --force origin feat/x' 'git commit
     fw_check "a force push beside or outside a literal message still refused: $c" 2 "$c"
 done
 
+echo ""
+echo "=== force push and discards as a shell string ==="
+# A git command that is the first word of a `bash -c` / `sh -c` / eval
+# string, or itself quoted, is read like the bare command: the closing
+# quote after its last word ends the word.
+printf '%s' '{ "hooks": {} }' >"$FW/w/.specify/gates/policy.json"
+# shellcheck disable=SC2016  # literal command text under test
+for c in 'bash -c "git push --force"' 'bash -c "git push -f"' "sh -c 'git push --force'" 'eval "git push --force"' \
+    'bash -c "git push origin +main"' 'eval "git push --mirror origin"' \
+    'bash -lc "git push --force-with-lease origin feat/x"' '/bin/sh -c "git push origin feat/x --force"' \
+    '"git" push --force origin feat/x' '(git push --force)' 'git push --force;ls' \
+    'bash -c "git checkout ."' "sh -c 'git restore .'" 'bash -c "git checkout . && ls"' \
+    'bash -c "git reset --hard"' 'bash -c "git clean -fd"' 'eval "git stash clear"' \
+    'sudo -u bob bash -c "git push --force"' 'ssh build "cd repo && exec git push -f"' \
+    'sudo -u bob sh -c "git checkout ."' "ssh build 'exec git restore .'"; do
+    fw_check "refused as a shell string: $c" 2 "$c"
+done
+askcheck "a branch deletion as a shell string asks" "$(fw_payload 'bash -c "git push origin :old"')" validate-bash.sh CLAUDE_PROJECT_DIR="$FW/w"
+for c in 'bash -c "git push origin feat/x"' 'bash -c "git restore --staged ."' 'git restore . --staged' \
+    'bash -c "git status"' 'bash -c "git checkout ./src/a.ts"' 'bash build.sh && git push origin feat/x'; do
+    check "allowed as a shell string: $c" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$FW/w' '$HOOKS/validate-bash.sh') && [[ -z \"\$out\" ]]" _ "$(fw_payload "$c")"
+done
+
 # ===========================================================================
 # The covering script (feature 007, spec.cover.script) is protected like the
 # policy at every boundary, whatever protected_files.extra says: the agent

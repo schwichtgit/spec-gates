@@ -65,6 +65,14 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   literal commit messages and `gh` bodies, as the protected-path rules
   already do. A push beside the message, and the text of a `bash -c`
   string, still count.
+- **A force push inside a shell string is refused** (found in review).
+  `bash -c "git push --force"` passed: the pattern wanted a space after
+  `--force`, and a git command that is the first word of a `bash -c`,
+  `sh -c` or `eval` string, or quoted itself (`"git" push -f`), was not
+  read at all, so `+ref`, `--mirror`, `--force-with-lease`,
+  `git checkout .`, `git restore .` and `git stash clear` passed there
+  too. They are now refused like the bare command, and a remote branch
+  deletion in a shell string asks.
 
 ## 0.6.1 — 2026-11-05
 

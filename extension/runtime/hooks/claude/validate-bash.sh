@@ -669,7 +669,10 @@ FCMD="$COMMAND"
 if [[ "$COMMAND" == *push* ]]; then
     FCMD="$(printf '%s\n' "$COMMAND" | awk -v mode=f "$INERT_AWK")"
 fi
-if grep -qE 'git\s+push\s+(.*\s)?(-f|--force)(\s|$)' <<<"$FCMD"; then
+# The option ends at a space, the end of the line, or the end of a shell
+# string or command (`bash -c "git push --force"`, `(git push -f)`).
+# shellcheck disable=SC2016  # the backtick is literal
+if grep -qE 'git\s+push\s+(.*\s)?(-f|--force)([[:space:]"'"'"'`);&|]|$)' <<<"$FCMD"; then
     BLOCKED="git push --force$FORCE_ALT"
 fi
 
@@ -680,10 +683,14 @@ fi
 if grep -qE 'git\s+clean\s+-[a-zA-Z]*f' <<<"$COMMAND"; then
     BLOCKED="git clean -f"
 fi
-if grep -qE 'git\s+checkout\s+\.$' <<<"$COMMAND"; then
+# The `.` as the last word of the command, of a shell string or of a
+# command in one (`sh -c "git checkout ."`).
+# shellcheck disable=SC2016  # the backtick is literal
+DOT_END='\.[[:space:]]*(["'"'"'`);&|]|$)'
+if grep -qE 'git\s+checkout\s+'"$DOT_END" <<<"$COMMAND"; then
     BLOCKED="git checkout . (discards all changes)"
 fi
-if grep -qE 'git\s+restore\s+\.$' <<<"$COMMAND"; then
+if grep -qE 'git\s+restore\s+'"$DOT_END" <<<"$COMMAND"; then
     BLOCKED="git restore . (discards all changes)"
 fi
 
@@ -745,8 +752,10 @@ bulk_staging_on() {
 
 # git_scan: read every simple command of $COMMAND that runs git -- behind
 # environment assignments, env, command, sudo, exec, nohup, time or nice,
-# and after git's global options (-C, -c, --no-pager, ...) -- and print one
-# finding per line:
+# as the first word of a shell string (`bash -c "git ..."`, `eval 'git
+# ...'`; a later command of the string is a segment of its own), quoted
+# ("git" push), and after git's global options (-C, -c, --no-pager, ...) --
+# and print one finding per line:
 #   BULK <cmd>   `git add`/`git stage` staging in bulk: -A, --all, `.`, a
 #                directory (quoted or not), "$PWD", a glob or a pathspec
 #                with magic (`:/`, `:(top)`), which git expands itself
@@ -864,6 +873,8 @@ git_scan() {
             if [[ ! "$t" =~ $asg ]]; then
                 case "$t" in
                     sudo | env | command | exec | nohup | time | nice | export) ;;
+                    # A shell and its options up to the string it runs.
+                    sh | bash | zsh | dash | ksh | eval | */sh | */bash | */zsh | */dash | */ksh) ;;
                     xargs)
                         # xargs runs the command with arguments read
                         # elsewhere: skip its options up to the command.
@@ -879,7 +890,9 @@ git_scan() {
             i=$((i + 1))
         done
         [[ "$i" -lt "$n" ]] || continue
-        t="${w[i]}"
+        # Without its quotes: "git", and the opening quote of a shell string.
+        unquote "${w[i]}"
+        t="$UQ"
         [[ "$t" == git || "$t" == */git ]] || continue
         if grep -qiF 'core.hookspath' <<<"$seg"; then
             printf 'HOOKS %s\n' "core.hooksPath"
