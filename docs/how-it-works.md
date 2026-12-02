@@ -1134,7 +1134,24 @@ tool gates and before `parity`:
    fresh CI checkout the directory is new and the block fails, while
    locally, where it already exists with identical content, the block
    may pass. A block that needs build output writes it to
-   `"$(mktemp -d)"` and reads it from there.
+   `"$(mktemp -d)"` and reads it from there. That dependence on leftover
+   state is why ignored files are part of the check at all.
+   The gate sees that an ignored file changed while a block ran, not who
+   changed it: a tool the session left running (an infrastructure tool
+   writing its state file, a build cache) looks the same as the block's
+   own write, and the criterion that happened to be running would take
+   the blame. So the boundary decides what a change to ignored files
+   alone means. At the agent boundary (the Stop hook) the block passes;
+   the run collects the paths over all blocks and reports them once, as
+   a warning on the `spec` gate (a `[warn] spec` line naming them in
+   the summary, `status: "warn"` in `--json`, result
+   `warn` in the attestation, where the block is a `pass` with the
+   reason `ignored files changed`). At git, at ci and without
+   `--boundary` the block fails as a mutation, as before, and the
+   failure says that the block or another process wrote the files and
+   that a `spec.snapshot_exclude` entry exempts another process's. A
+   block that also changes anything else (a tracked or untracked file,
+   git config, hooks, refs) fails at every boundary.
    Repacking (`git gc`, `git pack-refs`) changes how git stores objects
    and refs, not what they say, and is not checked; neither is
    `.git/info/refs`, the ref list that `git gc` and

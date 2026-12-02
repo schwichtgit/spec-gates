@@ -38,6 +38,10 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   stash the unstaged part first. `git commit -a` and `git commit <paths>`
   are not affected. `GATES_SKIP=1` skips the quality gate and this check
   with it.
+- An accept block that writes a gitignored file is no longer refused at
+  the Stop hook; the first refusal is at commit (and in CI). The agent
+  run reports the paths as a `[warn] spec` line instead. For files
+  another process writes, add them to `spec.snapshot_exclude`.
 
 ### Fixed
 
@@ -176,6 +180,18 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   writes through, `.claude/.mind.*` with a leading dot and a random
   suffix. `**/.claude/.mind.*` is now excluded too, at any depth; other
   files under `.claude/` stay checked.
+- **Ignored files changing during the Stop hook no longer fail an
+  unrelated criterion** (found downstream). A tool the session left
+  running, writing its gitignored state while the agent-boundary `spec`
+  gate ran, failed whichever accept block was running at that moment
+  with `ignored files modified`, although the block's own output
+  passed. At the agent boundary a block whose only change is to ignored
+  files now passes, and the run reports the paths once as a warning on
+  the `spec` gate (text, `--json` and the attestation). At git, at ci
+  and without `--boundary` the block still fails; the message now says
+  that the block or another process wrote the files and names
+  `spec.snapshot_exclude` with the path as an example entry. Tracked
+  and untracked changes fail at every boundary, as before.
 
 ## 0.6.1 — 2026-11-05
 

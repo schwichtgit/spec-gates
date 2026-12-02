@@ -198,7 +198,13 @@ Enforcement follows the feature's own completion claim, read from
   or a mutation — blocks are read-only by contract and never
   auto-reverted). The read-only check covers the working tree, git
   config and hooks, `HEAD` and refs, and gitignored files; work in a
-  sibling worktree does not count. A block that leaves a process running
+  sibling worktree does not count. Ignored files are part of it because
+  a block that builds into `dist/` makes its result depend on what an
+  earlier run left there. The gate cannot tell a block's write to an
+  ignored file from another process's, so at the agent boundary such a
+  change does not fail the criterion: the run reports the paths once,
+  as a `[warn] spec` line. At commit and in CI it fails as a mutation.
+  A block that leaves a process running
   at its time limit fails too. Outside a git work tree blocks fail closed. What the check
   covers, and its limits, is in
   [How it works](docs/how-it-works.md#spec-conformance-acceptance-criteria-as-executable-gates).
@@ -227,7 +233,8 @@ without it, at any depth; other files
 under `.claude/` stay checked. Ignoring a file in
 `.gitignore` does not exempt it, since ignored files are checked too:
 for another process's files, list them in `snapshot_exclude` (for
-example `["**/*.tmp"]`). Writes inside nested repositories and worktrees (a directory
+example `["**/*.tmp"]`); the warning at the agent boundary and the
+failure at commit and in CI both name the paths to list. Writes inside nested repositories and worktrees (a directory
 with its own `.git`, such as agents' worktrees under `.claude/worktrees/`)
 are skipped without it.
 

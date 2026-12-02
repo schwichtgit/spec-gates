@@ -690,10 +690,12 @@ gates_spec_ignored_writes() { # <root> <state> <marker> <before>
 }
 
 # One detail string from sorted "kind<TAB>name" change lines, at most ten
-# names per kind.
+# names per kind. An ignored file may be another process's write, which the
+# gate cannot tell from the block's own, so that kind says what exempts it.
 gates_spec_change_detail() { # <changes-file>
     awk -F'\t' '
         { n[$1]++; if (n[$1] <= 10) l[$1] = l[$1] (l[$1] == "" ? "" : " ") $2 }
+        n[$1] == 1 { first[$1] = $2 }
         END {
             nk = split("tree ign idx cfg hook info ref wt", order, " ")
             label["tree"] = "working tree modified"
@@ -710,6 +712,7 @@ gates_spec_change_detail() { # <changes-file>
                 if (!(k in n)) continue
                 s = label[k] ": " l[k]
                 if (n[k] > 10) s = s " (+" (n[k] - 10) " more)"
+                if (k == "ign") s = s " (changed while the block ran: the block or another process wrote them; a spec.snapshot_exclude entry such as \"" first[k] "\" exempts files another process writes)"
                 out = out (out == "" ? "" : "; ") s
             }
             printf "%s", out
@@ -1035,7 +1038,21 @@ gates_spec_run_block() { # <cmdfile> <timeout-s> <root> <outfile>
     } | sort -u >"$outfile.changes"
     rm -f "$mark" "$outfile.diff"
     SPEC_SNAP_PREV="$after"
+    SPEC_BLOCK_IGNORED=""
     if [[ -s "$outfile.changes" ]]; then
+        # At the agent boundary a block whose only changes are ignored
+        # files passes: a long-running tool of the session (a build cache,
+        # an infrastructure tool's state file) writes such files while the
+        # Stop hook runs, and the criterion that happened to be running
+        # would take the blame. The paths are collected for one warning per
+        # run (gates_spec_gate); git and ci still fail the block.
+        if [[ "${GATES_BOUNDARY:-none}" == "agent" ]] &&
+            ! grep -qv $'^ign\t' "$outfile.changes"; then
+            SPEC_BLOCK_IGNORED=1
+            SPEC_IGNORED_CHANGED="${SPEC_IGNORED_CHANGED:+$SPEC_IGNORED_CHANGED
+}$(cut -f2 "$outfile.changes")"
+            return 0
+        fi
         SPEC_BLOCK_DETAIL="$(gates_spec_change_detail "$outfile.changes")"
         return 3
     fi
@@ -1123,6 +1140,9 @@ gates_spec_block_entry() { # <task> <ordinal> <verifies> <result> <reason> <decl
 #   SPEC_FEATURES SPEC_PARSED SPEC_EXECUTED SPEC_PASSED SPEC_FAILED  counts
 #   SPEC_COVERED  blocks covered (feature 007), not run, so not executed;
 #   SPEC_COVERED_NAMES "<feature> <task-id>#<n>, ..." of those blocks
+#   SPEC_WARN     at the agent boundary, the ignored files that changed
+#                 while blocks ran, as one line; empty otherwise. Not a
+#                 failure there; on a failing run SPEC_DETAIL carries it too
 #   SPEC_RESULTS_JSON  FeatureConformance array (data-model.md)
 # In text mode (json=0) informational lines print directly: per-criterion
 # results for --accept runs, and one summary line counting the features
@@ -1140,6 +1160,8 @@ gates_spec_gate() { # <root> <accept-arg> <json 0|1>
     SPEC_RESULTS_JSON="[]"
     SPEC_COVERED=0
     SPEC_COVERED_NAMES=""
+    SPEC_WARN=""
+    SPEC_IGNORED_CHANGED=""
     local timeout
     timeout="$(gates_policy_section_get spec timeout_s)"
     [[ -z "$timeout" ]] && timeout=30
@@ -1286,6 +1308,8 @@ $(gates_policy_section_list spec snapshot_exclude)"
                     3) bres="mutation"; breason="read-only check failed" ;;
                     *) bres="fail"; breason="check failed" ;;
                 esac
+                [[ "$brc" -eq 0 && -n "${SPEC_BLOCK_IGNORED:-}" ]] &&
+                    breason="ignored files changed"
                 if [[ -n "$cnote" ]]; then
                     breason="$cnote${breason:+; $breason}"
                     SPEC_BLOCK_DETAIL="$cnote${SPEC_BLOCK_DETAIL:+; $SPEC_BLOCK_DETAIL}"
@@ -1380,9 +1404,19 @@ $(gates_policy_section_list spec snapshot_exclude)"
     # before.
     local covered_detail=""
     [[ "$SPEC_COVERED" -gt 0 ]] && covered_detail="$SPEC_COVERED covered at $cover_b: $SPEC_COVERED_NAMES"
+    # Ignored files that changed while blocks ran at the agent boundary:
+    # one line for the run, each path once, whichever blocks saw it.
+    if [[ -n "$SPEC_IGNORED_CHANGED" ]]; then
+        SPEC_WARN="$(LC_ALL=C sort -u <<<"$SPEC_IGNORED_CHANGED" | awk '
+            { n++; if (n <= 10) l = l (l == "" ? "" : " ") $0 }
+            END {
+                if (n > 10) l = l " (+" (n - 10) " more)"
+                printf "ignored files changed while accept blocks ran: %s (not a failure at the agent boundary; git and ci refuse it. The block or another process wrote them; spec.snapshot_exclude exempts files another process writes)", l
+            }')"
+    fi
     if [[ -n "$failures" ]]; then
         SPEC_RESULT="fail"
-        SPEC_DETAIL="$failures${covered_detail:+; $covered_detail}"
+        SPEC_DETAIL="$failures${covered_detail:+; $covered_detail}${SPEC_WARN:+; $SPEC_WARN}"
     elif [[ -n "$covered_detail" ]]; then
         SPEC_DETAIL="$SPEC_FEATURES features, $SPEC_PARSED blocks: $SPEC_PASSED passed, $covered_detail"
     else
