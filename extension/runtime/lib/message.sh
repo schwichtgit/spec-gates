@@ -161,7 +161,9 @@ gates_message_check() { # <commit|pr> <text> [generated]
         # is checked on the same text with only the backticks removed.
         # A wrapped "Claude" / "Code" pair is the product name too: only that
         # pair is joined first, so a parenthesis or code span that spans
-        # lines still hides nothing it did not hide before.
+        # lines still hides nothing it did not hide before. The path rule
+        # stops at a backtick: taking a span's closing one re-paired the
+        # rest of the line, so the order of two spans decided the verdict.
         local stripped cleaned
         stripped="$(printf '%s\n' "$brand_msg" \
             | awk 'NR > 1 && held ~ /Claude[[:space:]]*$/ && $0 ~ /^[[:space:]]*Code/ {
@@ -172,7 +174,7 @@ gates_message_check() { # <commit|pr> <text> [generated]
                    END { if (NR > 0) print held }' \
             | sed 's/Claude Code//g' \
             | sed 's/[Cc][Ll][Aa][Uu][Dd][Ee]\.md//g' \
-            | sed 's#\.claude/[^[:space:]]*##g' \
+            | sed 's#\.claude/[^[:space:]`]*##g' \
             | sed 's/[Cc]laude-[A-Za-z0-9._-]*//g' \
             | sed 's/([^)]*)//g')"
         # The backticks are text; sed, as ${stripped//...} is quadratic in

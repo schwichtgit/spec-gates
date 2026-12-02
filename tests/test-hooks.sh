@@ -1363,7 +1363,15 @@ abcheck "standalone Claude: an attribution in a code span is refused" 1 'chore: 
 abcheck "a Co-Authored-By trailer in a code span is refused" 1 'chore: x\n\n`Co-Authored-By: Claude <noreply@example.com>`\n'
 # shellcheck disable=SC2016
 abcheck "a branding term in a code span is refused" 1 'chore: x\n\nRan `copilot setup`.\n'
-# The product name wrapped across two lines is the product name; only that
+# A .claude/ path in a code span keeps the span's closing backtick, so the
+# order of two spans does not change the verdict, and a word between two
+# spans is not hidden by a mis-paired one.
+# shellcheck disable=SC2016
+abcheck "standalone Claude: a .claude/ path span before a bare .claude span passes" 0 'chore: x\n\none `a/.claude/` two `b/.claude` end\n'
+# shellcheck disable=SC2016
+abcheck "standalone Claude: the same two spans in the other order pass" 0 'chore: x\n\none `b/.claude` two `a/.claude/` end\n'
+# shellcheck disable=SC2016
+abcheck "standalone Claude: the word after a .claude/ path span is refused" 1 'chore: x\n\nSee `a/.claude/` Claude `b` end\n'
 # pair is joined, so a parenthesis spanning lines still hides nothing.
 abcheck "standalone Claude: 'Claude Code' wrapped across lines passes" 0 'docs: x\n\nThe agent runs inside Claude\nCode and keeps its state there.\n'
 abcheck "standalone Claude: a wrapped 'Code' line may be indented" 0 'docs: x\n\nThe agent runs inside Claude\n  Code here.\n'

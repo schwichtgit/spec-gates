@@ -243,6 +243,12 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
     inconclusive.
   - The covering script's `spec.cover.timeout_s` stays wall-clock: its
     timeout only makes the block run.
+- **The order of two code spans no longer decides the message verdict**
+  (found downstream). The `.claude/` path rule also removed the closing
+  backtick of a code span that ended in such a path, so the rest of the
+  line paired its backticks wrongly: a later span fell outside any span
+  and was refused as the standalone product name, while the same two
+  spans in the other order passed. The path rule now stops at a backtick.
 
 ## 0.6.1 — 2026-11-05
 
