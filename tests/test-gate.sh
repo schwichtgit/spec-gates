@@ -1343,19 +1343,37 @@ expect "no variable set: the same report and stderr" \
 TLG="$WORKDIR/tl-green"
 project "$TLG" '{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error",
     "gates": { "one": { "command": "true" }, "two": { "command": "true" } } } } }'
+# It is found at init, before the first gate: the parent here is a file.
+: >"$WORKDIR/tl-notdir"
 for var in GATES_TIMELINE GATES_PROGRESS; do
     rc=0
-    env "$var=/nonexistent/dir/f.txt" CLAUDE_PROJECT_DIR="$TLG" \
+    env "$var=$WORKDIR/tl-notdir/f.txt" CLAUDE_PROJECT_DIR="$TLG" GATES_VERBOSE=1 \
         bash "$TLG/.specify/gates/verify.sh" --boundary git >/dev/null 2>"$WORKDIR/tl-bad.err" || rc=$?
     expect "$var unwritable: exit code unchanged (0)" "$rc" 0
-    expect "$var unwritable: one warning, nothing else on stderr" \
-        "$(grep -c '^gates: warning: cannot write /nonexistent/dir/f.txt; no further [a-z]* lines this run$' "$WORKDIR/tl-bad.err")/$(wc -l <"$WORKDIR/tl-bad.err" | tr -d ' ')" "1/1"
+    expect "$var unwritable: one warning" \
+        "$(grep -c "^gates: warning: cannot write $WORKDIR/tl-notdir/f.txt; no [a-z]* lines this run\$" "$WORKDIR/tl-bad.err")/$(grep -c 'cannot write' "$WORKDIR/tl-bad.err")" "1/1"
+    expect "$var unwritable: the warning comes before the first gate" \
+        "$(grep -n -e 'cannot write' -e '^gates: output of one' "$WORKDIR/tl-bad.err" | sed -n '1s/.*cannot write.*/first/p')" first
 done
+# A missing directory is created at init, so the first gate's line is
+# kept: here gate "one" would be lost and "two" creates the directory.
+TLM="$WORKDIR/tl-mkdir"
+project "$TLM" "{ \"hooks\": { \"verify-quality\": { \"orchestrator\": \"none\", \"severity\": \"error\",
+    \"gates\": { \"one\": { \"command\": \"true\" }, \"two\": { \"command\": \"mkdir -p '$WORKDIR/tl-late/reports'\" } } } } }"
+GATES_TIMELINE="$WORKDIR/tl-late/reports/timeline.tsv" GATES_PROGRESS="$WORKDIR/tl-late/reports/progress.txt" \
+    CLAUDE_PROJECT_DIR="$TLM" bash "$TLM/.specify/gates/verify.sh" --boundary git >/dev/null 2>"$WORKDIR/tl-late.err" || true
+expect "a missing directory is created: the first gate's line is there, no warning" \
+    "$(awk -F'\t' '{ print $1 }' "$WORKDIR/tl-late/reports/timeline.tsv" 2>/dev/null | sed -n '1p')/$(grep -c ' start one$' "$WORKDIR/tl-late/reports/progress.txt" 2>/dev/null)/$(grep -c 'cannot write' "$WORKDIR/tl-late.err")" \
+    "one/1/0"
 # GATES_PROGRESS=/dev/stderr (the pre-commit terminal view) reaches stderr.
 GATES_PROGRESS=/dev/stderr CLAUDE_PROJECT_DIR="$TLG" \
     bash "$TLG/.specify/gates/verify.sh" --boundary git >"$WORKDIR/tl-se.out" 2>"$WORKDIR/tl-se.err" || true
 expect "GATES_PROGRESS=/dev/stderr: the lines are on stderr, not stdout" \
     "$(grep -c -E '^gates: [0-9:]{8} (start|end) (one|two|spec|parity)( pass [0-9]+s)?$' "$WORKDIR/tl-se.err")/$(grep -c '^gates: [0-9:]' "$WORKDIR/tl-se.out" || true)" "8/0"
+# --dry-run writes no line and creates neither file.
+GATES_TIMELINE="$WORKDIR/tl-dry/timeline.tsv" GATES_PROGRESS="$WORKDIR/tl-dry/progress.txt" CLAUDE_PROJECT_DIR="$TLG" \
+    bash "$TLG/.specify/gates/verify.sh" --boundary git --dry-run >/dev/null 2>&1 || true
+expect "--dry-run: no timeline or progress file, no directory" "$([[ -e "$WORKDIR/tl-dry" ]] && echo created || echo none)" none
 # The library alone: fields stay on one line, an unset variable is a no-op.
 TLU="$(
     # shellcheck source=../extension/runtime/lib/timeline.sh disable=SC1091

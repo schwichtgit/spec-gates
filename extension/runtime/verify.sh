@@ -214,6 +214,8 @@ source "$GATES_DIR/lib/contract.sh"
 # GATES_TIMELINE and GATES_PROGRESS (feature 007) belong to this run: read
 # once here and unset, so no command it starts (gate commands, accept
 # blocks, the covering script, a nested verify.sh) writes to them (R15).
+# --dry-run runs no gate and writes no line, so it creates no file either.
+[[ "$DRY_RUN" == "1" ]] && unset GATES_TIMELINE GATES_PROGRESS
 gates_timeline_init "$BOUNDARY"
 
 # The loader reads the policy fail-open (a missing or unreadable field is a

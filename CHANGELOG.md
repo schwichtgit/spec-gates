@@ -93,6 +93,12 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   noticing. A prefix is now resolved to its option (`--mirror`,
   `--delete`, `--repo`, `--push-option`, `--force-with-lease`, ...); a
   `git push` long option that is ambiguous or unknown asks.
+- **`GATES_TIMELINE` and `GATES_PROGRESS` in a directory that does not
+  exist yet keep their first lines** (found downstream). `verify.sh` now
+  creates the file's directory when the run starts. Before, the first
+  append failed and the file was dropped for the run, so a timeline in a
+  `reports/` directory a later gate creates came out empty. A file that
+  still cannot be written is named before the first gate, not after it.
 
 ## 0.6.1 — 2026-11-05
 
