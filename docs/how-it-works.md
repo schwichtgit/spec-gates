@@ -1000,7 +1000,10 @@ shows what is running; otherwise its output is unchanged (and, as
 before, it runs no gate when nothing is staged). `verify.sh` reads both
 variables once and unsets them for everything it starts, so a nested run
 (a fixture in an accept block, a canary sandbox) never writes to the
-caller's files. A file that cannot be written warns once and changes no
+caller's files. `canary.sh` unsets both as well, so variables set for a
+whole CI job get no lines from the canaries' planted failures. The run
+creates each file's directory and the file when it starts; a file that
+still cannot be written warns once, before the first gate, and changes no
 outcome. A timeline or progress file inside the project is written
 between accept blocks, so each block then takes its own read-only
 snapshot and the lines never count as a block's writes.

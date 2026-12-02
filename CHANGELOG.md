@@ -99,6 +99,10 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   append failed and the file was dropped for the run, so a timeline in a
   `reports/` directory a later gate creates came out empty. A file that
   still cannot be written is named before the first gate, not after it.
+- **A job-wide `GATES_TIMELINE` no longer records the canaries' planted
+  failures** (found downstream). `canary.sh`, and so `doctor.sh --canary`
+  and `project.sh`, unsets `GATES_TIMELINE` and `GATES_PROGRESS` for its
+  own runs. `pr-check.sh` never read them.
 
 ## 0.6.1 — 2026-11-05
 

@@ -107,6 +107,17 @@ expect "GATES_POLICY_FILE: no canary accepted ($PF_ONLY)" \
         bash "$FIX/.specify/gates/canary.sh" --json --only "$PF_ONLY" 2>/dev/null \
         | jq -r '[.canaries[] | select(.status != "blocked") | .id] | join(",")')" ""
 
+# --- a job-wide GATES_TIMELINE / GATES_PROGRESS gets no canary lines ---
+# spec and project run verify.sh on a planted failure; worktree runs it
+# through a commit.
+TL_ONLY="spec,project,worktree"
+expect "GATES_TIMELINE, GATES_PROGRESS: the canaries still block ($TL_ONLY)" \
+    "$(GATES_TIMELINE="$WORKDIR/job-timeline.tsv" GATES_PROGRESS="$WORKDIR/job-progress.txt" CLAUDE_PROJECT_DIR="$FIX" \
+        bash "$FIX/.specify/gates/canary.sh" --json --only "$TL_ONLY" 2>/dev/null \
+        | jq -r '[.canaries[].status] | join(",")')" "blocked,blocked,blocked"
+expect "GATES_TIMELINE, GATES_PROGRESS: no line from a canary's planted failure" \
+    "$(cat "$WORKDIR/job-timeline.tsv" "$WORKDIR/job-progress.txt" 2>/dev/null | wc -l | tr -d ' ')" 0
+
 # --- without git the suite cannot run, and says why (#172) ---
 NOGIT="$WORKDIR/path-nogit"
 mkdir -p "$NOGIT"

@@ -8,6 +8,10 @@ set -uo pipefail
 # there (#173).
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX GIT_COMMON_DIR \
     GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_QUARANTINE_PATH
+# A timeline or progress file set for the whole CI job belongs to the gate
+# step. Every verify.sh run below judges a planted violation in a sandbox:
+# its lines there would read as failed gates of the project.
+unset GATES_TIMELINE GATES_PROGRESS
 
 # spec-gates canary suite: prove the enforcement layer still blocks.
 #
