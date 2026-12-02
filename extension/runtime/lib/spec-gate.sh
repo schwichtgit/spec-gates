@@ -881,9 +881,10 @@ gates_spec_load_avg() {
 # whole group is stopped (#136) and the block is inconclusive, which is
 # neither a pass nor a failure. A block ends
 # when every process holding its lease descriptor has exited: the lease
-# reader's "eof" is the event, awaited for the rest of the hang guard,
-# so a child the block killed without waiting passes however long
-# its exit takes (#294). A process still holding the lease at the guard
+# reader's "eof" is the event, awaited for <timeout-s> seconds from the
+# exit of the block's shell (not for the hang guard: the block has given
+# its result), so a child the block killed without waiting passes however
+# long the block itself ran (#294). A process still holding the lease then
 # fails the block (#164): a late write would land after the snapshot. So
 # does a process left in the group after the lease is released (it closed
 # the descriptor); that last check reads the process table once. A child
@@ -937,8 +938,8 @@ gates_spec_run_block() { # <cmdfile> <timeout-s> <root> <outfile>
     # <status>. One read with the hang guard decides on the status
     # (gates_watch_wait, lib/watch.sh): no timer process, so a block that
     # has finished is never reported as stopped, and only that decision
-    # writes the marker. A second read, for the rest of the guard,
-    # waits for "eof". No sleep decides either outcome.
+    # writes the marker. A second read, for <timeout-s> seconds from the
+    # block's exit, waits for "eof". No sleep decides either outcome.
     local status="$outfile.status" nocpu="$outfile.nocpu"
     rm -f "$lease" "$leased" "$status" "$nocpu"
     if ! mkfifo "$lease" "$leased" "$status" 2>/dev/null; then
@@ -983,13 +984,12 @@ gates_spec_run_block() { # <cmdfile> <timeout-s> <root> <outfile>
         held=1
         if [[ -n "$brc" ]]; then
             wait "$pid" 2>/dev/null
-            # What the block started may finish within the guard: a child
-            # it killed without waiting is gone once it releases the lease,
-            # however long that takes on a loaded machine. At least one
-            # second, so a block that ended at the guard still gets a read.
-            left=$((guard - SECONDS))
-            [[ "$left" -ge 1 ]] || left=1
-            gates_watch_wait "$left" 5
+            # What the block started may still be on its way out: a child
+            # it killed without waiting is gone once it releases the lease.
+            # It has spec.timeout_s seconds from here, the block's exit,
+            # however long the block ran or waited; the "eof" ends the
+            # wait as soon as the last holder is gone.
+            gates_watch_wait "$timeout" 5
             [[ -n "$GATES_WATCH_RC" ]] && held=""
             # Still in the group after the lease was released (a process
             # that closed descriptor 7), or still holding it at the limit.

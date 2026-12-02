@@ -4,8 +4,8 @@
 # Sourced by verify.sh and lib/spec-gate.sh. Provides:
 #   gates_group_stop <pgid>                       # TERM, 2 s grace, KILL
 #   gates_run_watched <timeout-s> <outfile> <cmd...>
-#   gates_run_limited <cpu-s> <outfile> <cmd...>  # CPU budget + hang guard
-#   gates_cpu_limit <cpu-s> <notefile>            # in the subshell to limit
+#   gates_cpu_limit <cpu-s> <notefile>            # accept blocks: in the
+#                                                 # subshell to limit
 #   gates_watch_guard <cpu-s>                     # sets GATES_WATCH_GUARD
 #   gates_cpu_notice <notefile> <cpu-s>           # one notice when refused
 #   gates_watch_wait <timeout-s> <fd>             # the decision, for callers
@@ -21,23 +21,28 @@
 # already finished. A process that leaves the group (setsid, a double fork
 # into a new session) is not stopped.
 #
-# Two limits. A pass or fail must not depend on how loaded the host is, so
-# the limit a policy sets (spec.timeout_s, a project gate's timeout_s)
-# counts CPU seconds and the kernel enforces it (`ulimit -t`, RLIMIT_CPU):
-# a command that waits, or that the scheduler keeps waiting, uses none of
-# it. Over the budget the kernel sends SIGXCPU and the command ends with
-# status 152, which fails. The budget is per process: a command whose work
-# is spread over several processes has that budget in each, and the
-# threads of one process share it. Wall-clock time remains as a hang
-# guard only (gates_watch_guard): ten times the budget, at least 300 s. A
-# command with no result by then is stopped with its group and is
-# "inconclusive", neither passed nor failed. The covering script's limit
-# (gates_run_watched without a budget) stays wall-clock: its timeout only
-# makes the block run.
+# No verdict by time. A pass or fail must not depend on how loaded the
+# host is, so no command fails because time ran out:
+#   - An accept block's limit (spec.timeout_s) counts CPU seconds and the
+#     kernel enforces it (`ulimit -t`, gates_cpu_limit): a block that
+#     waits, or that the scheduler keeps waiting, uses none of it. Over
+#     the budget the kernel sends SIGXCPU and the block ends with status
+#     152, which fails. The budget is per process: a block whose work is
+#     spread over several processes has that budget in each, and the
+#     threads of one process share it. Wall-clock time is its hang guard
+#     only (gates_watch_guard): ten times the budget, at least 300 s. A
+#     block with no result by then is stopped with its group and is
+#     "inconclusive", neither passed nor failed.
+#   - A project gate gets no CPU limit: a build daemon it starts would
+#     inherit the limit and die of it later, outside any gate. Its
+#     timeout_s stays wall-clock (gates_run_watched), and a gate with no
+#     result by then is stopped and "inconclusive" too, never failed.
+#   - The covering script's limit is wall-clock as well: its timeout only
+#     makes the block run.
 # Unlike accept blocks, watched commands are not read-only by contract, so
 # the accept-block runner's lease and snapshot checks do not apply here.
 
-# shellcheck disable=SC2034   # library file; GATES_WATCH_DETAIL, GATES_WATCH_KIND are read by callers
+# shellcheck disable=SC2034   # library file; GATES_WATCH_DETAIL is read by callers
 
 # The hard CPU limit lies this many seconds above the budget: at the soft
 # limit the kernel sends SIGXCPU (status 152, told from an outside kill),
@@ -47,9 +52,10 @@
 GATES_CPU_GRACE_S=5
 
 # Limit the CPU time of the current shell, and of what it starts, to
-# <cpu-s> seconds: call it in the subshell that runs the command, never in
-# the caller's. The soft limit first (bash 3.2 refuses a hard limit under
-# the current soft one), then the hard one, which may be refused when a
+# <cpu-s> seconds: call it in the subshell that runs an accept block, never
+# in the caller's, and never for a project gate (see above). The soft
+# limit first (bash 3.2 refuses a hard limit under the current soft one),
+# then the hard one, which may be refused when a
 # lower hard limit is already in force; the soft limit is the budget
 # either way. When the soft limit itself is refused, <notefile> is
 # created and the command runs under the hang guard only
@@ -86,24 +92,6 @@ gates_watch_guard() { # <cpu-s>
     [[ "$GATES_WATCH_GUARD" -ge 300 ]] || GATES_WATCH_GUARD=300
     if [[ "${GATES_TEST:-}" == "1" && "${GATES_TEST_GUARD_S:-}" =~ ^[1-9][0-9]*$ ]]; then
         GATES_WATCH_GUARD="$GATES_TEST_GUARD_S"
-    fi
-}
-
-# Run <cmd...> for gates_run_watched: as it is, or, with a CPU budget,
-# in a subshell that takes the limit first, so the wrapper job, tee and
-# the watchdog keep theirs. A program replaces that subshell, so no shell
-# of ours reports its end in the output; a function runs inside it.
-gates_watch_exec() { # <cpu-s or ""> <notefile> <cmd...>
-    local cpu="$1" note="$2"
-    shift 2
-    if [[ -n "$cpu" ]]; then
-        (
-            gates_cpu_limit "$cpu" "$note"
-            [[ "$(type -t "$1")" == "file" ]] && exec "$@"
-            "$@"
-        )
-    else
-        "$@"
     fi
 }
 
@@ -160,8 +148,9 @@ gates_watch_wait() { # <timeout-s> <fd>
 # decision writes the timeout marker, so a command that exits 124 by
 # itself leaves GATES_WATCH_DETAIL empty. Call it in the caller's own
 # shell (not in $( )), or GATES_WATCH_DETAIL is lost.
-# <timeout-s> is wall-clock. gates_run_limited calls this with the hang
-# guard and GATES_WATCH_CPU_S, the CPU budget the command runs under.
+# <timeout-s> is wall-clock, and what a timeout means is the caller's:
+# for a project gate "inconclusive" (verify.sh), for the covering script
+# "the block runs" (lib/spec-gate.sh).
 #
 # With GATES_WATCH_STREAM=1 (verify.sh's run_gate under GATES_VERBOSE=1,
 # #309), the output also goes to the caller's stderr through tee, on
@@ -170,12 +159,11 @@ gates_watch_wait() { # <timeout-s> <fd>
 # limit.
 gates_run_watched() { # <timeout-s> <outfile> <cmd...>
     local timeout="$1" outfile="$2" marker="$2.timedout" fifo="$2.status" rc=0 load
-    local cpu="${GATES_WATCH_CPU_S:-}" note="$2.nocpu"
     local stream_fd=-
     [[ "${GATES_WATCH_STREAM:-}" == "1" ]] && stream_fd=2
     shift 2
     GATES_WATCH_DETAIL=""
-    rm -f "$marker" "$fifo" "$note"
+    rm -f "$marker" "$fifo"
     if ! mkfifo "$fifo" 2>/dev/null; then
         GATES_WATCH_DETAIL="cannot watch the command: mkfifo failed"
         return 1
@@ -192,10 +180,10 @@ gates_run_watched() { # <timeout-s> <outfile> <cmd...>
             trap : HUP INT TERM
             gates_git_env_clear
             if [[ "$stream_fd" == "2" ]]; then
-                gates_watch_exec "$cpu" "$note" "$@" 2>&1 </dev/null 6>&- 7>&- | tee "$outfile" >&7 6>&- 7>&-
+                "$@" 2>&1 </dev/null 6>&- 7>&- | tee "$outfile" >&7 6>&- 7>&-
                 echo "${PIPESTATUS[0]}" >&6
             else
-                gates_watch_exec "$cpu" "$note" "$@" >"$outfile" 2>&1 </dev/null 6>&- 7>&-
+                "$@" >"$outfile" 2>&1 </dev/null 6>&- 7>&-
                 echo "$?" >&6
             fi
         } >/dev/null 2>&1 </dev/null &
@@ -215,7 +203,6 @@ gates_run_watched() { # <timeout-s> <outfile> <cmd...>
         exit "$crc"
     ) 7>&"$stream_fd" 2>/dev/null || rc=$?
     rm -f "$fifo"
-    [[ -n "$cpu" ]] && gates_cpu_notice "$note" "$cpu"
     if [[ -f "$marker" ]]; then
         rm -f "$marker"
         load=""
@@ -224,34 +211,6 @@ gates_run_watched() { # <timeout-s> <outfile> <cmd...>
         fi
         GATES_WATCH_DETAIL="timeout after ${timeout}s${load:+ at load $load}"
         return 124
-    fi
-    return "$rc"
-}
-
-# Run <cmd...> as gates_run_watched does, under a CPU budget of <cpu-s>
-# seconds and the hang guard for it. Sets GATES_WATCH_KIND:
-#   "cpu"           the command ended with status 152 (SIGXCPU, or a
-#                   process it started did and it passed the status on):
-#                   over the budget, which fails. The return is 152 and
-#                   GATES_WATCH_DETAIL "used more than <n>s of CPU time".
-#                   A command that exits 152 by itself reads the same.
-#   "inconclusive"  no result at the hang guard; the group was stopped.
-#                   The return is 124 and GATES_WATCH_DETAIL
-#                   "inconclusive: no result after <g>s (wall)[ at load
-#                   <x>]". Not a failure and never a pass.
-#   ""              anything else: the command's own status.
-gates_run_limited() { # <cpu-s> <outfile> <cmd...>
-    local GATES_WATCH_CPU_S="$1" out="$2" rc=0
-    shift 2
-    GATES_WATCH_KIND=""
-    gates_watch_guard "$GATES_WATCH_CPU_S"
-    gates_run_watched "$GATES_WATCH_GUARD" "$out" "$@" || rc=$?
-    if [[ "$rc" -eq 124 && "$GATES_WATCH_DETAIL" == "timeout after "* ]]; then
-        GATES_WATCH_KIND="inconclusive"
-        GATES_WATCH_DETAIL="inconclusive: no result after ${GATES_WATCH_GUARD}s (wall)${GATES_WATCH_DETAIL#timeout after "${GATES_WATCH_GUARD}"s}"
-    elif [[ "$rc" -eq 152 ]]; then
-        GATES_WATCH_KIND="cpu"
-        GATES_WATCH_DETAIL="used more than ${GATES_WATCH_CPU_S}s of CPU time"
     fi
     return "$rc"
 }

@@ -1014,9 +1014,10 @@ late_child_done() { # <pidfile>: wait until the child it names has exited
         n=$((n + 1))
     done
 }
-# A process still holding the block's lease at the hang guard is left
-# running (#294): the blocks below that use SHORT run under a short guard
-# (the test override), far below the children's 30 s.
+# A process still holding the block's lease spec.timeout_s seconds after
+# the block's shell has exited is left running (#294): a short limit, far
+# below the children's 30 s. The wait does not run to the hang guard (300 s
+# here): the block has already given its result.
 SHORT='{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error" } }, "spec": { "timeout_s": 3 } }'
 
 # Issue #294: a child the block killed without waiting passes, however
@@ -1032,9 +1033,13 @@ OUT="$(isoblock lateexit '  bash -c '"'"'trap "i=0; while [ \$i -lt 1000000 ]; d
   rm -f ready.err')"
 expect_contains "a child on its way out does not fail its block (#294)" "$OUT" "EXIT=0"
 
-export GATES_TEST=1 GATES_TEST_GUARD_S=3
+LEASE_T0=$SECONDS
 OUT="$(isoblock child "  /bin/sh $LATE $WORKDIR/iso-child.pid touch late.txt &" "$SHORT")"
 expect_contains "block leaving a child running blocks the run" "$OUT" "EXIT=2"
+# Decided spec.timeout_s (3 s) after the block's exit, not at the 300 s
+# hang guard; the bound is far from both.
+expect "a leftover lease holder is decided long before the hang guard" \
+    "$([[ $((SECONDS - LEASE_T0)) -lt 150 ]] && echo yes || echo "no ($((SECONDS - LEASE_T0))s)")" yes
 expect_contains "leftover child is named" "$OUT" "left a process running"
 
 # Issue #197: a child that leaves the process group (set -m) or the session
@@ -1056,7 +1061,6 @@ if [[ -r /proc/self/environ ]]; then
         "left a detached process running (stopped)"
 fi
 
-unset GATES_TEST GATES_TEST_GUARD_S
 for late_pid in child setm setsid nodespawn; do
     late_child_done "$WORKDIR/iso-$late_pid.pid"
 done

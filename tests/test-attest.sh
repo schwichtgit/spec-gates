@@ -143,22 +143,28 @@ fi
 echo ""
 echo "=== project gate entries ==="
 DG="$WORKDIR/project-gates"
+# "slow" hangs on a FIFO nobody writes: no result at its wall-clock limit,
+# which is inconclusive, not a failure.
+mkfifo "$WORKDIR/att-pg-hang.fifo"
 project "$DG" '{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error",
     "gates": { "ok": { "command": "true" },
                "bad": { "command": "echo PG-OUTPUT-SECRET; exit 1" },
                "soft": { "command": "echo PG-OUTPUT-SECRET; exit 1", "severity": "warning" },
-               "slow": { "command": "echo PG-OUTPUT-SECRET; while :; do :; done", "timeout_s": 1 } } } } }'
+               "slow": { "command": "echo PG-OUTPUT-SECRET; read x <ATT_PG_HANG", "timeout_s": 2 } } } } }'
+sed "s|ATT_PG_HANG|$WORKDIR/att-pg-hang.fifo|" "$DG/.specify/gates/policy.json" >"$DG/.specify/gates/policy.json.new"
+mv "$DG/.specify/gates/policy.json.new" "$DG/.specify/gates/policy.json"
 PGJ="$(gate_json "$DG")"
 expect "one attestation entry per project gate, in key order" \
     "$(jq -c '[.attestation.gates[].name]' <<<"$PGJ")" '["ok","bad","soft","slow","spec","parity"]'
 expect "each carries result, reason, duration_s and null tool fields" \
     "$(jq -c '[.attestation.gates[] | select(.name != "spec" and .name != "parity")
-        | [.result, (if .name == "slow" then (.reason | startswith("used more than ")) else .reason end),
+        | [.result, (if .name == "slow" then (.reason | startswith("inconclusive: no result after ")) else .reason end),
            ((.duration_s | type) == "number"),
            .bin, .version, .pinned, .candidates, .checked]]' <<<"$PGJ")" \
-    '[["pass","",true,null,null,null,null,null],["fail","check failed",true,null,null,null,null,null],["warn","check failed (warning)",true,null,null,null,null,null],["fail",true,true,null,null,null,null,null]]'
-expect "the reason of a gate over its CPU budget is the budget" \
-    "$(jq -r '.attestation.gates[] | select(.name == "slow") | .reason' <<<"$PGJ")" "used more than 1s of CPU time"
+    '[["pass","",true,null,null,null,null,null],["fail","check failed",true,null,null,null,null,null],["warn","check failed (warning)",true,null,null,null,null,null],["inconclusive",true,true,null,null,null,null,null]]'
+expect "the reason of a gate with no result at its time limit names the limit" \
+    "$(jq -r '.attestation.gates[] | select(.name == "slow") | .reason
+        | test("^inconclusive: no result after 2s \\(wall\\)( at load [0-9.]+)?$")' <<<"$PGJ")" true
 expect "no command output in the record" \
     "$(jq -c '.attestation' <<<"$PGJ" | grep -c 'PG-OUTPUT-SECRET' || true)" 0
 expect "the log record matches the embedded one" \

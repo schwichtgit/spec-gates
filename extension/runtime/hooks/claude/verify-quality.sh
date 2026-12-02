@@ -18,9 +18,10 @@ set -euo pipefail
 # projected, jq absent) -- an uninitialised repo must never trap the agent --
 # and fail CLOSED when a configured gate reports a failure.
 #
-# verify.sh exit 3 is neither: no gate failed, but one has no result (the
-# hang guard stopped it, lib/watch.sh), which on a loaded machine says
-# nothing about the work. The stop is allowed with a warning that names
+# verify.sh exit 3 is neither: no gate failed, but one has no result (a
+# project gate stopped at its time limit, an accept block at its hang
+# guard; lib/watch.sh), which on a loaded machine says nothing about the
+# work. The stop is allowed with a warning that names
 # each such gate and criterion; the git and CI boundaries refuse the same
 # run.
 

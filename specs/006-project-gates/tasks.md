@@ -68,14 +68,14 @@ its own gate in the text report, `--json` and the attestation
   # verifies: FR-001, FR-002, FR-003, FR-004, FR-005
   set -eu
   . tests/lib/fixture.sh
-  d="$(fx_gates_project '{"hooks":{"verify-quality":{"orchestrator":"none","severity":"error","gates":{"ok":{"command":"true"},"bad":{"command":"echo \"##gates-fail## bad gate failed\"; exit 1"},"soft":{"command":"exit 1","severity":"warning"},"slow":{"command":"while :; do :; done","timeout_s":1},"gone":{"command":"no-such-command-xyz"}}}}}')"
+  d="$(fx_gates_project '{"hooks":{"verify-quality":{"orchestrator":"none","severity":"error","gates":{"ok":{"command":"true"},"bad":{"command":"echo \"##gates-fail## bad gate failed\"; exit 1"},"soft":{"command":"exit 1","severity":"warning"},"slow":{"command":"sleep 30","timeout_s":2},"gone":{"command":"no-such-command-xyz"}}}}}')"
   trap 'fx_cleanup "$d"' EXIT
   rc=0; out="$(CLAUDE_PROJECT_DIR="$d" bash "$d/.specify/gates/verify.sh" --boundary git 2>&1)" || rc=$?
   test "$rc" -eq 2
   grep -q '^  \[pass\] ok$' <<<"$out"
   grep -q '^  \[fail\] bad -- bad gate failed$' <<<"$out"
   grep -q '^  \[warn\] soft' <<<"$out"
-  grep -q '^  \[fail\] slow -- used more than 1s of CPU time$' <<<"$out"
+  grep -q '^  \[inconclusive\] slow -- inconclusive: no result after 2s (wall)' <<<"$out"
   grep -q '^  \[fail\] gone' <<<"$out"
   tail -n 1 "$d/.specify/gates/attestations.jsonl" | jq -e '[.gates[].name] | index("ok") and index("bad") and index("soft") and index("slow") and index("gone")' >/dev/null
   ```
