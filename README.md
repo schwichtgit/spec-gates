@@ -48,8 +48,11 @@ same `verify.sh` with the same policy, and CI runs all of it. An earlier
 boundary runs less only where the policy says so, and names what it skipped
 (constitution, Principle III). The git boundary checks the working tree,
 not the commit, so its half holds when the working tree matches what is
-committed; the pre-commit hook warns when tracked changes are left out of
-the commit or untracked files exist. `tests/test-parity.sh` asserts it: with
+committed; the pre-commit hook refuses a commit of a file that also has
+unstaged changes, and warns when other tracked changes are left out of
+the commit or untracked files exist. One difference is by design: a
+linter the policy enables but that is not installed is skipped at the
+agent boundary and fails at git and ci. `tests/test-parity.sh` asserts it: with
 nothing declared, identical results at every boundary, and no boundary
 re-implements the gate.
 A fourth, server-side boundary (branch protection requiring the CI check) is
@@ -118,7 +121,7 @@ self-evidencing:
   in `--json`: the policy's SHA-256, and per gate the resolved binary,
   detected version, lockfile pin, candidate vs checked file counts,
   result, and duration. Evidence, never file contents.
-- **Canaries** — `canary.sh` plants 19 known violations in disposable
+- **Canaries** — `canary.sh` plants 20 known violations in disposable
   sandboxes (dirty and lint-failing files, dangerous tool calls with and
   without jq, staged secrets, undeclared protected changes, branding,
   failing accept blocks, a tampered effective policy, and more) and requires

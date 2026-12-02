@@ -336,6 +336,23 @@ cp "$REPO_ROOT/extension/runtime/lib/spec-gate.sh" "$FIX/.specify/gates/lib/"
 expect "restored spec gate -> covered canary green again (exit 0)" \
     "$(canary "$FIX" --only covered)" 0
 
+# --- a file staged in one state and changed in the tree afterwards ---
+echo ""
+echo "=== staged canary ==="
+STJSON="$(CLAUDE_PROJECT_DIR="$FIX" bash "$FIX/.specify/gates/canary.sh" --json --only staged)"
+expect "healthy fixture: staged canary blocked" \
+    "$(jq -r '"\(.canaries[0].status) \(.failed)"' <<<"$STJSON")" "blocked 0"
+# A pre-commit hook without the refusal commits the staged copy: accepted.
+STBAD="$WORKDIR/staged-broken"
+project_fixture "$STBAD"
+# shellcheck disable=SC2016  # the hook's own text, not an expansion
+sed 's/PARTIAL="\$(staged_and_unstaged)"/PARTIAL=""/' "$FIX/.specify/gates/hooks/pre-commit" \
+    >"$STBAD/.specify/gates/hooks/pre-commit"
+RC_ST=0
+OUT_ST="$(CLAUDE_PROJECT_DIR="$STBAD" bash "$STBAD/.specify/gates/canary.sh" --only staged 2>&1)" || RC_ST=$?
+expect "a hook that lets the staged copy through: staged canary ACCEPTED, exit 1" \
+    "$RC_ST:$(grep -c '^canary: staged -- ACCEPTED.*was committed' <<<"$OUT_ST" || true)" "1:1"
+
 # --- #293: gate commands in a linked worktree build their own repository ---
 echo ""
 echo "=== worktree canary (#293) ==="

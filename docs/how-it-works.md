@@ -271,13 +271,23 @@ file.
 When work becomes history. `pre-commit` blocks commits to `main`, scans
 staged content for secrets and forbidden files (renamed and typechanged
 files included), and runs the same verify
-entrypoint. That run judges the working tree, not the commit: an unstaged
-fix can let a broken commit pass (CI then fails), and an untracked file
-can fail a clean one. When the working tree differs from the commit
-(tracked changes the commit leaves out, for `git commit -a` and
-`git commit <paths>` too, or untracked files that are not ignored),
-`pre-commit` prints one line, `gates: warning: the gate judges the working
-tree, not this commit: ...`, with the counts. `commit-msg` enforces Conventional Commits and refuses
+entrypoint. That run judges the working tree, not the commit. A file in
+the commit that also has unstaged changes is therefore refused before the
+gate runs (`BLOCKED: 1 file(s) in this commit also have unstaged
+changes:`, then the paths): the gate would judge the tree copy while the
+commit takes the staged one, so a file staged unformatted and formatted
+afterwards passed here and failed the same check in CI. `git add` the
+rest, or stash it (`git stash push --keep-index`), and commit again. A
+partial commit of one file (`git add -p`, `git commit -p`) is exactly
+this case; `git commit -a` and `git commit <paths>` take the tree copy of
+what they commit and are not affected. The index itself is not gated.
+Other differences stay a warning, because an untracked file can still
+fail a clean commit: for tracked changes the commit leaves out (for
+`git commit -a` and `git commit <paths>` too) and untracked files that
+are not ignored, `pre-commit` prints `gates: warning: the gate judges the
+working tree, not this commit: ...` with the counts, and names the paths
+on the lines below it (the first five of each kind, then `and N more`).
+`commit-msg` enforces Conventional Commits and refuses
 AI-isms, emoji (anywhere in the message, not only the subject; comment
 lines and the scissors section are dropped first), AI branding and
 `Co-Authored-By` trailers. The branding
@@ -1013,7 +1023,7 @@ snapshot and the lines never count as a block's writes.
 
 **Canaries.** `canary.sh` (projected next to `verify.sh`) plants known
 violations in `mktemp` sandboxes and requires the real entrypoints to
-reject them, 19 probes in all:
+reject them, 20 probes in all:
 
 - the format, markdown and shell probes run through `verify.sh` itself;
   when the tool is missing but the policy enables it, the probe fails as
@@ -1043,6 +1053,9 @@ reject them, 19 probes in all:
   a temp directory): the sandbox's main repository must stay non-bare and
   the worktree's index unchanged, so gate commands cannot reach the
   caller's repository through git's hook variables (#293);
+- `staged` stages a file, changes it in the working tree and commits:
+  the pre-commit hook must refuse, since the gate would judge the tree
+  copy while the commit takes the staged one;
 - `spec`, `errexit` and `contract` are described with their gates below.
 
 Hooks run by path, as Claude Code runs them, so their shebang picks the

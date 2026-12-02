@@ -1187,6 +1187,41 @@ check "seven untracked paths: five are named, then 'and 2 more'" 0 \
     test "$(grep -c '^  untracked: stray-1.md, stray-2.md, stray-3.md, stray-4.md, stray-5.md and 2 more$' "$WORKDIR/probe.err")" == 1
 rm -f "$WT"/stray-[1-7].md
 
+# A file in the commit that also has unstaged changes is refused before
+# the gate runs: the gate would judge the tree copy, the commit takes the
+# staged one. `commit -a` and `commit <path>` take the tree copy and pass.
+partial_stage() {
+    git -C "$WT" reset -q --hard
+    echo staged >>"$WT/pa.txt"
+    git -C "$WT" add pa.txt
+    echo later >>"$WT/pa.txt"
+    rm -f "$PROBE_OUT"
+}
+partial_stage
+PARTIAL_HEAD="$(git -C "$WT" rev-parse HEAD)"
+rc=0
+(cd "$WT" && PROBE_OUT="$PROBE_OUT" git commit -q -m "docs: probe partial") >/dev/null 2>"$WORKDIR/probe.err" || rc=$?
+check "a staged file with unstaged changes: the commit is refused" 0 \
+    test "$rc/$(git -C "$WT" rev-parse HEAD)" == "1/$PARTIAL_HEAD"
+check "a staged file with unstaged changes: the refusal names the file" 0 \
+    test "$(grep -c '^BLOCKED: 1 file(s) in this commit also have unstaged changes:$' "$WORKDIR/probe.err")/$(grep -c '^    pa.txt$' "$WORKDIR/probe.err")" == 1/1
+check "a staged file with unstaged changes: the refusal names the fix and the partial commit" 0 \
+    test "$(grep -c -e '^  git add them, or stash the rest (git stash push --keep-index)' -e 'git commit -p) is this case' "$WORKDIR/probe.err")" == 2
+check "a staged file with unstaged changes: the gate did not run" 1 test -e "$PROBE_OUT"
+for form in all path skip; do
+    partial_stage
+    case "$form" in
+        all) args=(-a) pre=() ;;
+        path) args=(pa.txt) pre=() ;;
+        skip) args=() pre=(GATES_SKIP=1) ;;
+    esac
+    rc=0
+    (cd "$WT" && env ${pre[@]+"${pre[@]}"} PROBE_OUT="$PROBE_OUT" git commit -q ${args[@]+"${args[@]}"} -m "docs: probe partial $form") \
+        >/dev/null 2>"$WORKDIR/probe.err" || rc=$?
+    check "a staged file with unstaged changes, commit ($form): not refused" 0 \
+        test "$rc/$(grep -c 'also have unstaged changes' "$WORKDIR/probe.err")" == 0/0
+done
+git -C "$WT" reset -q --hard
 
 # Outside a hook (the agent boundary) it names the repository's own index.
 echo agent >>"$WT/pa.txt"

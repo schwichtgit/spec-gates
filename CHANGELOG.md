@@ -31,6 +31,13 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   before committing; in CI install before the gates step. To stop running
   a linter, remove its `include` from the policy. The agent boundary still
   skips it, and a project gate's `skip_at` works as before.
+- **`pre-commit` refuses a commit of a file that also has unstaged
+  changes.** Stage the rest (`git add`) or set it aside
+  (`git stash push --keep-index`) and commit again. A partial commit of
+  one file (`git add -p`, `git commit -p`) is exactly the refused case:
+  stash the unstaged part first. `git commit -a` and `git commit <paths>`
+  are not affected. `GATES_SKIP=1` skips the quality gate and this check
+  with it.
 
 ### Fixed
 
@@ -123,6 +130,13 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   the commit passed. See Upgrading. A custom command that calls
   `verify.sh --walk` without `--boundary` takes the boundary of the run
   it is part of.
+- **A file staged in one state and changed afterwards is not committed
+  past the gate** (found downstream). The quality gate judges the working
+  tree, so a file staged unformatted and then formatted passed
+  `pre-commit` and failed the same check in CI. `pre-commit` now refuses
+  when a file in the commit also has unstaged changes, names the files,
+  and a new `staged` canary proves it. Gating the index itself is not
+  built. See Upgrading.
 
 ## 0.6.1 — 2026-11-05
 
