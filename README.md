@@ -222,7 +222,8 @@ run; `cache/` covers the directory and everything under it, and a pattern
 of only `*`, `?` and `/` (which would match every path) makes the policy
 invalid. Editor temporary files (`*.swp`, `*.swo`, `*~`, `.#*`, `#*#`,
 vim's `4913`) and a Claude Code memory plugin's state
-(`.claude/mind.*`) are skipped without it, at any depth; other files
+(`.claude/mind.*` and its temporary files `.claude/.mind.*`) are skipped
+without it, at any depth; other files
 under `.claude/` stay checked. Ignoring a file in
 `.gitignore` does not exempt it, since ignored files are checked too:
 for another process's files, list them in `snapshot_exclude` (for

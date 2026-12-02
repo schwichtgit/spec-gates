@@ -170,6 +170,12 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   is reported under its own name, where the excludes apply. A deleted
   file is named instead of its directory; a file created and removed
   again within the block is no longer reported.
+- **A memory plugin's temporary files no longer fail an accept block**
+  (found downstream). The built-in excludes of the read-only check
+  covered `.claude/mind.*` (#327) but not the temporary files the plugin
+  writes through, `.claude/.mind.*` with a leading dot and a random
+  suffix. `**/.claude/.mind.*` is now excluded too, at any depth; other
+  files under `.claude/` stay checked.
 
 ## 0.6.1 — 2026-11-05
 

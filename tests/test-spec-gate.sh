@@ -925,6 +925,13 @@ expect_contains "editor temporary files do not fail a block (#303)" "$OUT" "EXIT
 OUT="$(isoblock agentstate '  mkdir -p .claude
   touch .claude/mind.mv2 .claude/mind.mv2.lock .claude/mind.mv2.lock.lock .claude/mind.manifest.wal')"
 expect_contains "a memory plugin's state does not fail a block (#327)" "$OUT" "EXIT=0"
+# Its temporary files carry a leading dot and a random suffix.
+OUT="$(isoblock agenttemp '  mkdir -p .claude
+  touch .claude/.mind.mv2.Ab12Cd')"
+expect_contains "a memory plugin's temporary file does not fail a block" "$OUT" "EXIT=0"
+OUT="$(isoblock agentdot '  mkdir -p .claude
+  touch .claude/.mindful')"
+expect_contains "another dot file under .claude/ still fails" "$OUT" "EXIT=2"
 OUT="$(isoblock agentsettings '  mkdir -p .claude
   touch .claude/settings.json')"
 expect_contains "a block writing .claude/settings.json still fails (#327)" "$OUT" "EXIT=2"
@@ -960,6 +967,8 @@ OUT="$(mindblock mindchurn '  touch skills/x/.claude/mind.tmp
 expect_contains "an excluded entry that came and went in an ignored directory passes" "$OUT" "EXIT=0"
 OUT="$(mindblock mindkeep '  touch skills/x/.claude/mind.tmp')"
 expect_contains "an excluded entry created in an ignored directory passes" "$OUT" "EXIT=0"
+OUT="$(mindblock mindtemp '  touch skills/x/.claude/.mind.mv2.Ab12Cd')"
+expect_contains "the plugin's temporary file in an ignored directory passes" "$OUT" "EXIT=0"
 OUT="$(mindblock mindcreate '  touch skills/x/.claude/mind.tmp skills/x/.claude/settings.json')"
 expect_contains "a file created next to it is named, not the directory" "$OUT" \
     "ignored files modified: skills/x/.claude/settings.json)"

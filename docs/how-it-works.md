@@ -1179,7 +1179,8 @@ tool gates and before `parity`:
    `*.swo`, `*~`, `.#*`, `#*#` and vim's `4913` write probe, which an
    editor holding a file open writes while a block runs. So is the state
    a Claude Code memory plugin keeps in the background, `.claude/mind.*`
-   (its store, locks and write-ahead log, #327); what an agent edits
+   (its store, locks and write-ahead log, #327) and the temporary files
+   it writes through, `.claude/.mind.*`; what an agent edits
    under `.claude/` on purpose, such as settings or skills, stays
    checked. A `.gitignore` entry is no substitute, since ignored files
    are checked too. Inside a directory that is ignored as a whole, a new
