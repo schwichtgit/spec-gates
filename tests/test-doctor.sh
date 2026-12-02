@@ -1127,7 +1127,7 @@ lacks "a registered command is not called unregistered" "$IH" "speckit.gates.doc
 jq '.extensions.gates.registered_commands = {} | .extensions.gates.registered_skills = []' \
     "$IH/.specify/extensions/.registry" >"$IH/reg.tmp" && mv "$IH/reg.tmp" "$IH/.specify/extensions/.registry"
 run_doctor "$IH" >/dev/null
-has "an empty registration fails" "$IH" "[MISSING] the extension registry lists no gates command for any agent, so no /speckit.gates.* command loads — run \`specify integration upgrade --force\`"
+has "an empty registration fails" "$IH" "[MISSING] the extension registry lists no gates command for any agent, so no /speckit.gates.* command loads — run \`specify integration upgrade\` (add --force only if the old format remains"
 # Skills rendered with the old registration (#311): Spec Kit no longer
 # claims them.
 printf -- '---\nname: "speckit-gates-doctor"\nmetadata:\n  source: "gates:commands/speckit.gates.doctor.md"\n---\n' \

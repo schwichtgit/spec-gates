@@ -244,13 +244,13 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   - The covering script's `spec.cover.timeout_s` stays wall-clock: its
     timeout only makes the block run.
 - **The order of two code spans no longer decides the message verdict**
-  (found downstream). The `.claude/` path rule also removed the closing
+  (#355, found downstream). The `.claude/` path rule also removed the closing
   backtick of a code span that ended in such a path, so the rest of the
   line paired its backticks wrongly: a later span fell outside any span
   and was refused as the standalone product name, while the same two
   spans in the other order passed. The path rule now stops at a backtick.
-- **The AI-branding rules judge prose, not quoted code** (found
-  downstream). A branding term was refused inside an inline code span, a
+- **The AI-branding rules judge prose, not quoted code** (#356,
+  found downstream). A branding term was refused inside an inline code span, a
   fenced code block and a link target, and the standalone product name
   inside a fenced block, so a description that quoted a command or linked
   a repository failed. Both checks now skip inline spans, closed fenced
@@ -259,7 +259,7 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   by" and the like) is refused inside code as before. No allow phrase is
   added by default.
 - **The GitLab pr step can skip the description of a bot's MR by source
-  branch** (found downstream). The template detects a bot by
+  branch** (#357, found downstream). The template detects a bot by
   `GITLAB_USER_LOGIN`, so a bot that runs under a person's access token
   was not detected and its quoted release notes failed the message
   rules. The pr script has a new `bot_branches` list, empty by default:
@@ -269,24 +269,26 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   protected-branch rule on the prefix. To adopt it, copy the block from
   the template into your pipeline file.
 - **The docs name every index-reading command for
-  `GATES_GIT_INDEX_FILE`** (found downstream). The README and How it
+  `GATES_GIT_INDEX_FILE`** (#359, found downstream). The README and How it
   works gave only `git diff --cached`. A project gate that runs
   `git ls-files`, `git ls-files -s`, `git write-tree` or
   `git grep --cached` needs the same `GIT_INDEX_FILE` prefix, or it reads
   the repository's index, not the commit's, under `git commit -a` and
   `git commit <paths>`. The 0.5.1 upgrade note below names them too.
 - **README "Upgrade" runs `specify integration upgrade` without
-  `--force` first** (found downstream). A plain run renders the gates
+  `--force` first** (#359, found downstream). A plain run renders the gates
   skills in the current format and keeps a customized managed file;
   `--force` overwrites it and is needed only when the old format remains.
   Spec Kit CLI 1.4.4 and later exit non-zero when no integration is
-  installed.
+  installed. Doctor's advice for an old-format
+  skill registration now says the same: run it plain, and add `--force`
+  only if the old format remains.
 - **README "Upgrade" says that `project.sh` in one worktree updates the
-  hook stubs of every worktree** (found downstream). The stubs live in
+  hook stubs of every worktree** (#359, found downstream). The stubs live in
   the common git directory. The stub stays compatible with older
   runtimes: it runs the hook the checked-out branch projected.
 - **Doctor flags a pr step that judges a pull request with its own
-  runtime** (found downstream). Any CI line that calls `pr-check.sh`
+  runtime** (#358, found downstream). Any CI line that calls `pr-check.sh`
   counts as the `pr` step, so a project-owned gates job that runs the
   checkout's copy was reported as complete, although a pull request that
   edits the message rules or the secret scan then passes its own check.

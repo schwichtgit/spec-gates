@@ -57,7 +57,8 @@ nothing is checked.
      commands must be regular skill or command files (a `--dev` install's
      symlinks fail), a registry entry that registers no gates command for
      any agent, or leaves one the extension provides unregistered for
-     claude, fails (fix: `specify integration upgrade --force`), gates
+     claude, fails (fix: `specify integration upgrade`, with `--force`
+     only if the old format remains), gates
      skills with the old `source: gates:commands/...` registration are
      flagged, a `--dev` install is flagged, and installed scripts without
      the execute bit are flagged.
