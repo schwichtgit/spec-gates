@@ -525,7 +525,10 @@ instead of overwritten: re-run with `--keep-local <path>` (held in
 which also releases a hold. A deleted file cannot be held. A 0.3.x
 projection has no such record; there only files that differ from every
 0.3.x release stop the run. `project.sh` ends by running the canary suite
-and fails if any gate no longer blocks. The projected copy,
+and fails if any gate no longer blocks. In a new clone or linked worktree,
+install the project's toolchain first (`npm ci`, `uv sync`): without a
+linter the policy enables the suite fails, and `project.sh` names the
+install step. The projected copy,
 `.specify/gates/project.sh`, takes the same options and hands them to the
 installed copy once the install is complete.
 

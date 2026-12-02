@@ -137,6 +137,14 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   when a file in the commit also has unstaged changes, names the files,
   and a new `staged` canary proves it. Gating the index itself is not
   built. See Upgrading.
+- **A failed proof in a checkout without its tool install names the
+  install step** (found downstream). In a new linked worktree `project.sh`
+  exited 1 because the canary for a linter the policy enables found no
+  `node_modules`, which read like a broken upgrade. The canary's outcome
+  now ends with the step (`install it in this checkout: npm ci`), and
+  `project.sh` says when the checkout has a `package.json` but no
+  `node_modules` (`npm ci`) or a `uv.lock` but no `.venv` (`uv sync`).
+  `doctor` names the step for a missing linter too.
 
 ## 0.6.1 — 2026-11-05
 

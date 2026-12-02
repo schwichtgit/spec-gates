@@ -390,6 +390,16 @@ else
         >"$NOPIN/.specify/gates/policy.json"
     expect "tool absent but policy-enabled -> enforcement gap, exit 1" \
         "$(canary "$NOPIN" --only format)" 1
+    # The gap names the install step when package.json lists the tool (a
+    # new clone or linked worktree without node_modules), and none otherwise.
+    expect "no package.json: the gap names no install step" \
+        "$(CLAUDE_PROJECT_DIR="$NOPIN" bash "$NOPIN/.specify/gates/canary.sh" --json --only format 2>/dev/null \
+            | jq -r '.canaries[0].outcome' | grep -c 'install it' || true)" 0
+    printf '{ "devDependencies": { "prettier": "3.0.0" } }\n' >"$NOPIN/package.json"
+    expect "package.json lists the tool: the gap names npm ci" \
+        "$(CLAUDE_PROJECT_DIR="$NOPIN" bash "$NOPIN/.specify/gates/canary.sh" --json --only format 2>/dev/null \
+            | jq -r '.canaries[0].outcome' | grep -c 'not installed — enforcement gap (format gate); install it in this checkout: npm ci$' || true)" 1
+    rm -f "$NOPIN/package.json"
 fi
 
 # markdownlint had no canary, so a CI job that installed no linters stayed

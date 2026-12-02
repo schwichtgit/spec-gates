@@ -1027,7 +1027,8 @@ reject them, 20 probes in all:
 
 - the format, markdown and shell probes run through `verify.sh` itself;
   when the tool is missing but the policy enables it, the probe fails as
-  an enforcement gap, so a CI job that installed no linters is red;
+  an enforcement gap and names the install step (`npm ci`), so a CI job
+  that installed no linters is red;
 - the hook probes pipe crafted tool calls through the projected hooks, the
   command and file probes once with jq and once without it;
 - `bulk` and `local` prove the bulk-staging setting and that a project rule

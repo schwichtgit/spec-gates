@@ -178,6 +178,27 @@ host_tool_bin() { # <binname>
     fi
 }
 
+# What installs a missing linter here, as a clause for the outcome: the
+# package manager's locked install when package.json lists the tool (a
+# new clone or linked worktree has no node_modules), the projected
+# installer for shellcheck. Empty when the project's files name no step.
+host_install_step() { # <binname>
+    local step=""
+    if [[ -f "$PROJECT_ROOT/package.json" ]] && grep -q "\"$1\"" "$PROJECT_ROOT/package.json" 2>/dev/null; then
+        if [[ -f "$PROJECT_ROOT/pnpm-lock.yaml" ]]; then
+            step="pnpm install --frozen-lockfile"
+        elif [[ -f "$PROJECT_ROOT/yarn.lock" ]]; then
+            step="yarn install --frozen-lockfile"
+        else
+            step="npm ci"
+        fi
+    elif [[ "$1" == shellcheck && -f "$CANARY_DIR/install-shellcheck.sh" ]]; then
+        step="bash .specify/gates/install-shellcheck.sh"
+    fi
+    [[ -n "$step" ]] && printf '; install it in this checkout: %s' "$step"
+    return 0
+}
+
 host_policy_enables() { # <hook>
     local file="$PROJECT_ROOT/.specify/gates/policy.json"
     [[ -f "$file" ]] || return 1
@@ -244,7 +265,7 @@ sandbox_verify() { # <dir>: run the sandboxed gate, echo its exit code
 run_format_canary() {
     if [[ -z "$(host_tool_bin prettier)" ]]; then
         if host_policy_enables prettier; then
-            record format skipped "prettier is policy-enabled but not installed — enforcement gap (format gate)" 1
+            record format skipped "prettier is policy-enabled but not installed — enforcement gap (format gate)$(host_install_step prettier)" 1
         else
             record format skipped "prettier not installed and not policy-enabled" 0
         fi
@@ -265,7 +286,7 @@ run_format_canary() {
 run_markdown_canary() {
     if [[ -z "$(host_tool_bin markdownlint-cli2)" ]]; then
         if host_policy_enables markdownlint; then
-            record markdown skipped "markdownlint-cli2 is policy-enabled but not installed — enforcement gap (markdownlint gate)" 1
+            record markdown skipped "markdownlint-cli2 is policy-enabled but not installed — enforcement gap (markdownlint gate)$(host_install_step markdownlint-cli2)" 1
         else
             record markdown skipped "markdownlint-cli2 not installed and not policy-enabled" 0
         fi
@@ -287,7 +308,7 @@ run_markdown_canary() {
 run_shell_canary() {
     if [[ -z "$(host_tool_bin shellcheck)" ]]; then
         if host_policy_enables shellcheck; then
-            record shell skipped "shellcheck is policy-enabled but not installed — enforcement gap (shell gate)" 1
+            record shell skipped "shellcheck is policy-enabled but not installed — enforcement gap (shell gate)$(host_install_step shellcheck)" 1
         else
             record shell skipped "shellcheck not installed and not policy-enabled" 0
         fi
