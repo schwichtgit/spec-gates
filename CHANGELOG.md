@@ -43,7 +43,7 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   `spec.cover` script vouches for the block at commit. The agent run
   reports the paths as a `[warn] spec` line instead. For files another
   process writes, add them to `spec.snapshot_exclude` (#362).
-- **`spec.timeout_s` now counts CPU seconds.** The key keeps its name,
+- **`spec.timeout_s` now counts CPU seconds** (#371). The key keeps its name,
   default and range, but an accept block's limit is enforced with
   `ulimit -t` instead of a wall clock. A block that waits or sleeps is no
   longer cut at `timeout_s` but at the hang guard (ten times the value, at
@@ -53,9 +53,9 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   it in CPU time, so raise the value if a block fails with
   `used more than <N>s of CPU time`.
 - **A project gate's `timeout_s` / `gate_timeout_s` stays wall-clock, but
-  running out of it no longer fails the gate.** The gate is stopped as
+  running out of it no longer fails the gate** (#371). The gate is stopped as
   before and reported `inconclusive`.
-- **Reports gain the result `inconclusive` and the exit code `3`.**
+- **Reports gain the result `inconclusive` and the exit code `3`** (#371).
   Anything that parses `verify.sh --json` or the attestation must accept
   them: gate `status` / `result` `inconclusive`, block result
   `inconclusive`, feature outcome `enforced-inconclusive`, the counts
@@ -69,7 +69,7 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   exit as red needs no change.
 - **A `hooks.local.d` rule that runs out of `GATES_LOCAL_TIMEOUT` asks at
   the agent boundary** instead of refusing; at commit it still refuses,
-  with `INCONCLUSIVE:` in place of `BLOCKED:`.
+  with `INCONCLUSIVE:` in place of `BLOCKED:` (#372).
 
 ### Fixed
 
@@ -221,7 +221,7 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   `spec.snapshot_exclude` with the path as an example entry. Tracked
   and untracked changes fail at every boundary, as before.
 - **A loaded machine no longer fails a correct accept block, project gate
-  or local rule** (found downstream). Their limits were wall-clock and
+  or local rule** (#371, #372, found downstream). Their limits were wall-clock and
   running out of one was a failure, so a block that passes in 10 s failed
   with `timeout after 30s at load 60` when the host was busy. No verdict
   depends on elapsed time any more:
