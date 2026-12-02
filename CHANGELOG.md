@@ -280,6 +280,13 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   `git commit <paths>`. This also completes the 0.5.1 upgrade note, which
   names `git diff --cached` only.
 
+- **README "Upgrade" runs `specify integration upgrade` without
+  `--force` first** (found downstream). A plain run renders the gates
+  skills in the current format and keeps a customized managed file;
+  `--force` overwrites it and is needed only when the old format remains.
+  Spec Kit CLI 1.4.4 and later exit non-zero when no integration is
+  installed.
+
 ## 0.6.1 — 2026-11-05
 
 ### Upgrading

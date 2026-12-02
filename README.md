@@ -497,9 +497,14 @@ prints "Aborted." and exits 1; pipe `yes` into it there.
 `add` renders the `speckit-gates-*` skills in the older format
 (`metadata.source: gates:commands/...`, an empty `registered_skills`):
 Spec Kit CLI 1.2.3 through 1.3.0 do so. Run
-`specify integration upgrade --force` after the `add` to render them in
-the current one (`metadata.source: extension:gates`), then re-apply any
-deliberate edits to managed files. That command re-renders the whole
+`specify integration upgrade` after the `add`, without `--force` first:
+the plain run renders them in the current one
+(`metadata.source: extension:gates`) and keeps a managed file you
+customized. Add `--force` only when the old format remains after it;
+`--force` overwrites customized managed files, so re-apply any
+deliberate edits to them afterwards. Spec Kit CLI 1.4.4 and later exit
+non-zero when no integration is installed, so a script that runs the
+command unconditionally fails there. That command re-renders the whole
 Spec Kit scaffold to the CLI's version too, not only the gates skills:
 scripts such as `create-new-feature.sh` and `setup-plan.sh`, the
 manifests and init options, and `.specify/.gitignore` (#328). Review its
