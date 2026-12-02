@@ -73,6 +73,13 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   `git checkout .`, `git restore .` and `git stash clear` passed there
   too. They are now refused like the bare command, and a remote branch
   deletion in a shell string asks.
+- **Abbreviated `git push` options are read as git reads them** (found
+  in review). git accepts a unique prefix of a long option, so
+  `git push --mir origin` mirrored, `git push --del origin x` deleted a
+  branch and `git push --rep x -o +main` forced a ref without the hook
+  noticing. A prefix is now resolved to its option (`--mirror`,
+  `--delete`, `--repo`, `--push-option`, `--force-with-lease`, ...); a
+  `git push` long option that is ambiguous or unknown asks.
 
 ## 0.6.1 — 2026-11-05
 

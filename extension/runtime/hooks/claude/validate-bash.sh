@@ -780,6 +780,10 @@ bulk_staging_on() {
 #                --mirror or a `+ref` refspec; read from FCMD, so not from
 #                the value of -o / --push-option
 #   PUSHDEL <what>  a remote branch deletion: `:ref`, -d, --delete
+#   PUSHQ <option>  a long option of `git push` that is ambiguous or unknown
+# A long option of `git push` counts as the option git takes it for: git
+# accepts a unique prefix (--mir is --mirror, --rep is --repo and takes
+# the next word, --del is --delete).
 # Arguments come from xargs (`xargs git add < list`) are unknown (BULKQ).
 # A `cd <dir>` segment moves the directory later relative paths resolve
 # against; a `cd` this cannot resolve makes them unknown too.
@@ -833,6 +837,28 @@ after_eq() {
         return 0
     fi
     AE="${1#*=}"
+    return 0
+}
+# push_long <name>: set PL to the long option of `git push` that <name>
+# (without its dashes and value) is or uniquely abbreviates, as git's
+# option parser resolves it, each also in its --no- form; "?" when it is
+# ambiguous or unknown.
+PUSH_LONG="verbose quiet repo all branches mirror delete tags dry-run porcelain force force-with-lease force-if-includes recurse-submodules thin receive-pack exec set-upstream progress prune verify follow-tags signed atomic push-option ipv4 ipv6"
+push_long() {
+    local nm="$1" c cand hit="" k=0
+    for c in $PUSH_LONG; do
+        for cand in "$c" "no-$c"; do
+            if [[ "$cand" == "$nm" ]]; then
+                PL="$cand"
+                return 0
+            fi
+            if [[ -n "$nm" && "$cand" == "$nm"* ]]; then
+                hit="$cand"
+                k=$((k + 1))
+            fi
+        done
+    done
+    if [[ "$k" -eq 1 ]]; then PL="$hit"; else PL="?"; fi
     return 0
 }
 git_scan() {
@@ -1010,13 +1036,31 @@ git_scan() {
                             # git.allow_force_with_lease_on_branches, decided
                             # from the LEASE line below. --force-if-includes
                             # forces nothing on its own.
-                            --force-with-lease) lease=1; continue ;;
-                            --force-if-includes) continue ;;
-                            --force* | --mirror) printf 'FORCE git push %s\n' "$t" ;;
-                            --delete) printf 'PUSHDEL git push %s\n' "$t" ;;
-                            --all | --branches | --tags) lease_all="$t" ;;
-                            --push-option | --repo | --receive-pack | --exec) pskip=1 ;;
-                            --*) ;;
+                            # A long option by the name git resolves
+                            # it to; with a value attached (--x=v) it
+                            # takes no further word.
+                            --?*)
+                                head_before "${t:2}" '[=]'
+                                push_long "$HB"
+                                case "$PL" in
+                                    force-with-lease)
+                                        if [[ "${t:2}" == "$HB" ]]; then
+                                            lease=1
+                                        else
+                                            printf 'FORCE git push %s\n' "$t"
+                                        fi
+                                        ;;
+                                    force | mirror) printf 'FORCE git push %s\n' "$t" ;;
+                                    delete) printf 'PUSHDEL git push %s\n' "$t" ;;
+                                    all | branches | tags) lease_all="--$PL" ;;
+                                    push-option | repo | receive-pack | exec | recurse-submodules)
+                                        if [[ "${t:2}" == "$HB" ]]; then pskip=1; fi
+                                        ;;
+                                    no-verify) printf 'HOOKS %s\n' "$t" ;;
+                                    '?') printf 'PUSHQ %s\n' "$t" ;;
+                                esac
+                                continue
+                                ;;
                             -?*)
                                 # The flags of a cluster end at its -o,
                                 # whose value follows or is attached
@@ -1297,6 +1341,10 @@ fi
 PUSHDEL="$(awk '/^PUSHDEL / { sub(/^PUSHDEL /, ""); print; exit }' <<<"$GIT_SCAN")"
 if [[ -n "$PUSHDEL" ]]; then
     defer_ask "$PUSHDEL deletes a remote branch; confirm it"
+fi
+PUSHQ="$(awk '/^PUSHQ / { sub(/^PUSHQ /, ""); print; exit }' <<<"$GIT_SCAN")"
+if [[ -n "$PUSHQ" ]]; then
+    defer_ask "git push $PUSHQ is an ambiguous or unknown option, so this check cannot tell whether the push forces or deletes a ref; spell the option out"
 fi
 if [[ -z "$BLOCKED" ]] && grep -q '^BULK' <<<"$GIT_SCAN"; then
     rc=0

@@ -57,9 +57,11 @@ spec-gates uses four of them:
   refspec, read as push arguments and not from the value of `-o` or
   `--push-option` or from a literal commit message, so a merge request
   description or a commit message that says `git push --force` forces
-  nothing; a git command that is the first word of a `bash -c`, `sh -c`
-  or `eval` string is read like the bare command; hard reset,
-  `chmod 777`, piping a download into a shell,
+  nothing; an abbreviated long option counts as the option git takes it
+  for (`--mir` is `--mirror`, `--rep` is `--repo`), and one that is
+  ambiguous or unknown asks; a git command that is the first word of a
+  `bash -c`, `sh -c` or `eval` string is read like the bare command; hard
+  reset, `chmod 777`, piping a download into a shell,
   discarding the whole working tree with `git checkout`, `git restore` or
   `git rm` of `.`, `:/` or other pathspec magic in any option order,
   `git checkout -f`, `git switch -f` or `--discard-changes`,

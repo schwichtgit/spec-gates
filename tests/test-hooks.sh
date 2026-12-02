@@ -2922,6 +2922,36 @@ for c in 'bash -c "git push origin feat/x"' 'bash -c "git restore --staged ."' '
     check "allowed as a shell string: $c" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$FW/w' '$HOOKS/validate-bash.sh') && [[ -z \"\$out\" ]]" _ "$(fw_payload "$c")"
 done
 
+echo ""
+echo "=== git push: abbreviated long options ==="
+# git takes a unique prefix of a long option: --mir is --mirror, --rep is
+# --repo (and takes the next word), --del is --delete. Each counts as the
+# option it resolves to; an ambiguous or unknown one asks.
+printf '%s' '{ "hooks": {} }' >"$FW/w/.specify/gates/policy.json"
+for c in 'git push --mir origin' 'git push --mirro origin' 'git push --rep -o +main' 'git push --repo -o +main' \
+    'git push --force-with-l origin feat/x' 'git push --force-with-lease=feat/x:abc origin feat/x' \
+    'git push --push-opt x origin +main' 'git push --receive-p x -o origin +main' 'git push --exe x --mir origin' \
+    'bash -c "git push --mir origin"'; do
+    fw_check "an abbreviated push option refused: $c" 2 "$c"
+done
+for c in 'git push --del origin old' 'git push --delet origin old' 'git push --f origin main' 'git push --forc origin main' \
+    'git push --re x -o origin main' 'git push --no-ver origin feat/x' 'git push --no-verif origin feat/x' \
+    'git push --frobnicate origin feat/x' 'git push --a origin'; do
+    askcheck "an abbreviated, ambiguous or unknown push option asks: $c" "$(fw_payload "$c")" validate-bash.sh CLAUDE_PROJECT_DIR="$FW/w"
+    askcheck "an abbreviated, ambiguous or unknown push option asks without jq: $c" "$(fw_payload "$c")" validate-bash.sh PATH="$NOJQ" CLAUDE_PROJECT_DIR="$FW/w"
+done
+check "the ask names the option" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$FW/w' '$HOOKS/validate-bash.sh') && grep -qF 'git push --forc is an ambiguous or unknown option' <<<\"\$out\"" _ "$(fw_payload 'git push --forc origin main')"
+for c in 'git push --set-up origin feat/x' 'git push --set-upstream origin feat/x' 'git push --tag origin' \
+    'git push --dry origin feat/x' 'git push --follow origin feat/x' 'git push --no-force origin feat/x' \
+    'git push --quiet --atomic --porcelain origin feat/x' 'git push --recurse-submodules=check origin feat/x' \
+    'git push --signed=if-asked --no-thin origin feat/x' 'git push --rep origin -o +main feat/x'; do
+    check "a plain long push option allowed: $c" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$FW/w' '$HOOKS/validate-bash.sh') && [[ -z \"\$out\" ]]" _ "$(fw_payload "$c")"
+done
+printf '%s' '{ "hooks": {}, "git": { "allow_force_with_lease_on_branches": true } }' >"$FW/w/.specify/gates/policy.json"
+fw_check "policy on: an abbreviated --force-with-lease to a feature branch allowed" 0 'git push --force-with-l origin feat/x'
+fw_check "policy on: an abbreviated --force-with-lease to the default branch refused" 2 'git push --force-with-l origin trunk'
+fw_check "policy on: an abbreviated --tags with --force-with-lease refused" 2 'git push --force-with-lease --tag origin'
+
 # ===========================================================================
 # The covering script (feature 007, spec.cover.script) is protected like the
 # policy at every boundary, whatever protected_files.extra says: the agent
