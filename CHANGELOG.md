@@ -274,8 +274,7 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   `git ls-files`, `git ls-files -s`, `git write-tree` or
   `git grep --cached` needs the same `GIT_INDEX_FILE` prefix, or it reads
   the repository's index, not the commit's, under `git commit -a` and
-  `git commit <paths>`. This also completes the 0.5.1 upgrade note, which
-  names `git diff --cached` only.
+  `git commit <paths>`. The 0.5.1 upgrade note below names them too.
 - **README "Upgrade" runs `specify integration upgrade` without
   `--force` first** (found downstream). A plain run renders the gates
   skills in the current format and keeps a customized managed file;
@@ -609,7 +608,9 @@ npm ci`. The gate still fails until the install matches.
   `GIT_INDEX_FILE="$GATES_GIT_INDEX_FILE" git diff --cached --name-only`.
   Gate commands no longer inherit `GIT_INDEX_FILE`, so without it they
   read the repository's index, not the commit's (`git commit -a`,
-  `git commit <paths>`).
+  `git commit <paths>`). The same goes for anything else that reads the
+  index: `git ls-files`, `git ls-files -s`, `git write-tree` and
+  `git grep --cached` need the same prefix.
 - `hooks.local.d` rules and the time limits of accept blocks and project
   gates now need `mkfifo` (POSIX; the accept-block lease already did).
 
