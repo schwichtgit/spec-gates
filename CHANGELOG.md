@@ -10,6 +10,18 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
 
 ## [Unreleased]
 
+### Upgrading
+
+- The agent hook judges an `rm` by the path it deletes, however it is
+  spelled. A relative target is resolved against the session's working
+  directory and each `cd` before it in the command, so an `rm` outside
+  the project, the repository the session is in and the temp
+  directories is refused: `cd /var && rm -rf data` and
+  `rm -rf ../../data` like `rm -rf /var/data`. `rm -rf ~/dir` and
+  `rm -rf $HOME/dir`, which passed before, are refused too. An `rm`
+  after a `cd` the hook cannot follow (`cd "$D" && rm -rf build`) asks.
+  Put scratch work under `mktemp -d`, where deleting is allowed.
+
 ### Fixed
 
 - **The agent hooks read their input when it arrives over a UNIX socket**
