@@ -137,7 +137,10 @@ permission mode. The hooks ask:
 - when a Bash command names a secret file the file hook refuses
   (`cat .env`). A read that only names a sensitive directory, such as
   `ls ~/.ssh/`, runs; a command that reads every file under one
-  (`grep -r`, `rg`, `tar`, `zip`, `scp`, `xargs`) asks;
+  (`grep -r`, `rg`, `tar`, `zip`, `scp`, `xargs`) asks. A key path that
+  is only the identity of an `ssh`, `scp` or `sftp` command or the client
+  certificate or key of a `curl` command does not ask (see "Key files
+  without a prompt");
 - when it bypasses the git hooks (`--no-verify`, `git commit -n`, a
   `core.hooksPath` setting, or a hook manager's skip variable such as
   `HUSKY=0`, `LEFTHOOK=0` or `SKIP=`), or sets a variable that changes
@@ -163,6 +166,47 @@ installed. The hooks read their input from standard input itself, whether
 Claude Code passes it on a pipe or on a UNIX socket; an input that cannot
 be read asks in the file, command and PR hooks, and the two format hooks
 report it and exit 1 without formatting.
+
+**Key files without a prompt.** A command that names a key file
+(`*.pem`, `*.key`, `id_rsa*` and the rest of the forbidden-name list)
+asks, because the hook cannot tell a use of the file from a read that
+puts it in the transcript. One use it can tell: the program authenticates
+with the file and prints none of it. So a key path does not ask when it
+is only
+
+- the value of `-i` or of `-o IdentityFile=<path>` (also
+  `-oIdentityFile=<path>`) of `ssh`, `scp` or `sftp`, before the
+  destination: `ssh -i ~/.ssh/build.pem dev@example.com 'docker ps'`,
+  `scp -i k.pem out.tar dev@example.com:/tmp/`;
+- the value of `--cert`, `--key` or `-E` of `curl`:
+  `curl --cert client.pem --key client.key https://example.com/`.
+
+Every other word of the command is still checked, so
+`ssh -i k.pem host cat k.pem`, `scp -i k.pem k.pem host:`, `cat k.pem`
+and `curl -d @k.pem` ask. The exemption holds only for the simple form
+the hook can follow word by word. It keeps asking when the program is
+not the command word (`sudo ssh`, `env ... ssh`, `xargs ssh`,
+`rsync -e "ssh -i k.pem"`, `GIT_SSH_COMMAND="ssh -i k.pem"`), when the
+command also runs a shell, `eval` or `xargs` (an unquoted `bash` in the
+remote command counts), holds a command substitution, a heredoc or a
+comment, puts a variable or an option it does not know before the key
+(`ssh $OPTS -i k.pem`, `scp -S <program>`), names the key with a
+variable, a glob or a brace (`-i $HOME/.ssh/k.pem`, `-i *.pem`; `~/` is
+fine), or gives the key another way (`-o "IdentityFile k.pem"`,
+`curl --cert=...`, `curl --cacert ca.crt`, anything after curl's `--`).
+Docker commands are judged as before: `docker run -v ./app.key:/run/app.key`
+asks. Without `lib/secrets.sh` the hook asks about every command.
+
+Three setups name no key on the command line and so never ask:
+
+- an ssh host alias: put `IdentityFile ~/.ssh/build.pem` under a
+  `Host build-box` entry in `~/.ssh/config` and run `ssh build-box ...`,
+  `scp out.tar build-box:/tmp/`;
+- a compose file: declare the bind mount of a key or licence file in
+  `compose.yaml` (`volumes: ["./keys/app.key:/run/app.key:ro"]`) and run
+  `docker compose up -d`, instead of `docker run -v <key>:<path>`;
+- fixtures that are not secrets: name them `*.example`, `*.sample` or
+  `*.template` (`server.key.example`), which every boundary allows.
 
 **The Bash checks are heuristics.** `validate-bash.sh` reads the command
 text, not what the shell will run. It recognises the common spellings

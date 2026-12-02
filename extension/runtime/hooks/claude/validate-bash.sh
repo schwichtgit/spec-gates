@@ -108,7 +108,9 @@ BLOCKED=""
 # path>` still asks. A command whose quoting the tokenizer cannot follow
 # exactly, or that also runs a shell, eval or xargs, is left as it is.
 # mode=f serves the force-push rules instead: it blanks only the value of
-# a `git push` -o or --push-option (FCMD below).
+# a `git push` -o or --push-option (FCMD below). mode=k serves the
+# secret-file question: it blanks only the key path an ssh, scp, sftp or
+# curl command takes as its identity (KCMD below).
 inert_awk() {
     cat <<'AWK'
     # mode=b: the command with literal commit messages (and gh bodies,
@@ -120,6 +122,10 @@ inert_awk() {
     # command unchanged.
     # mode=f: only the value of a `git push` -o / --push-option blanked,
     # which is text for the server, not a push argument.
+    # mode=k: only the identity file of ssh, scp or sftp (-i <path>,
+    # -o IdentityFile=<path>, before the destination) and the client
+    # certificate or key of curl (--cert, --key, -E <path>) blanked: the
+    # program authenticates with the file, the command prints none of it.
     # The last path component; split, as sub(/.*\//) is quadratic on a
     # long word in BWK awk (macOS, #231).
     function base(w,    n, p) { n = split(w, p, "/"); return n ? p[n] : "" }
@@ -150,6 +156,52 @@ inert_awk() {
         }
         return o
     }
+    # keyopt <word as written>: the word to print for an argument of
+    # ssh, scp, sftp or curl. The options are read as the program reads
+    # them, from its own option letters (KF: flags, KA: with a value), and
+    # reading stops at the destination, at an option this does not know
+    # and at a word the shell expands, so `ssh host base64 -i k.pem` and
+    # `ssh $OPTS -i k.pem` keep their words. For curl the word after
+    # --cert, --key or -E counts when the option cannot itself be the
+    # value of the word before it (`curl -o --key -d@k.pem`), up to a
+    # `--`, after which curl reads every word as a URL. A value counts
+    # only as one plain word: with a glob, a brace, a variable or ~user
+    # the shell may make several of it, and `scp -i *.pem host:` would
+    # copy every key but the first (keyplain).
+    function keyplain(v) {
+        if (v ~ /[]*?[{}$`]/ || index(v, "\\")) return 0
+        return v !~ /^~/ || v ~ /^~\//
+    }
+    function keyopt(o,    l, q, rest, v) {
+        if (cmd == "curl") {
+            if (kstop) return o
+            if (kv) { kv = 0; return (wt ~ /^-/ || !keyplain(wt)) ? o : "''" }
+            if (wt == "--") { kstop = 1; return o }
+            if ((wt == "--cert" || wt == "--key" || wt == "-E") \
+                && (prev !~ /^-/ || prev ~ /^-[sSfLkvIiOgN46]+$/ \
+                    || prev ~ /^--(silent|show-error|fail|location|insecure|verbose|compressed)$/)) kv = 1
+            return o
+        }
+        if (cmd !~ /^(ssh|scp|sftp)$/ || kstop) return o
+        if (kv) {
+            v = kv; kv = 0
+            if (!keyplain(wt)) return o
+            if (v == 2 || (v == 3 && tolower(wt) ~ /^identityfile=/)) return "''"
+            return o
+        }
+        if (wt !~ /^-[A-Za-z0-9]/ || !wlit) { kstop = 1; return o }
+        for (q = 2; q <= length(wt); q++) {
+            l = substr(wt, q, 1)
+            if (index(KA[cmd], l)) {
+                rest = substr(wt, q + 1)
+                if (rest == "") kv = (l == "i") ? 2 : (l == "o") ? 3 : 1
+                else if (keyplain(rest) && (l == "i" || (l == "o" && tolower(rest) ~ /^identityfile=/))) return "''"
+                return o
+            }
+            if (!index(KF[cmd], l)) { kstop = 1; return o }
+        }
+        return o
+    }
     function endword(   o) {
         if (!inw) return
         o = rw
@@ -162,6 +214,8 @@ inert_awk() {
             else if (wt !~ /^-/) sub_ = wt
         } else if (mode == "f") {
             if (cmd == "git" && sub_ == "push") o = pushopt(o)
+        } else if (mode == "k") {
+            o = keyopt(o)
         } else if (sub_ == "commit" && wlit) {
             if (prev ~ /^-[a-zA-Z]*m$/ || prev == "--message") o = "''"
             else if (wt ~ /^--message=/) o = "--message=''"
@@ -181,7 +235,7 @@ inert_awk() {
         if (cmd ~ /^(grep|egrep|fgrep|cat|head|tail|wc|ls|stat|diff|cmp|echo|printf|type|which|cd|pushd|popd|true)$/)
             for (k = s0; k <= np; k++) ro[k] = 1
         s0 = np + 1; cmd = ""; sub_ = ""; pend = 0; prev = ""; redir = 0
-        pov = 0; pdd = 0
+        pov = 0; pdd = 0; kv = 0; kstop = 0
     }
     function emit(c) { pc[++np] = c }
     # A "$(cat <<'X' ... X)" heredoc at position p of s: its end, or 0.
@@ -217,6 +271,12 @@ inert_awk() {
         }
         # Characters from an array split once, runs of plain ones copied
         # with one substr: substr per character is quadratic in BWK awk.
+        # The option letters of OpenSSH's ssh, scp and sftp (mode=k). scp
+        # and sftp -S name a program that is run with the identity
+        # options, so it is left out and stops the reading.
+        KF["ssh"] = "46AaCfGgKkMNnqsTtVvXxYy"; KA["ssh"] = "BbcDEeFIiJLlmOoPpQRSWw"
+        KF["scp"] = "346ABCOpqRrsTv"; KA["scp"] = "cDFiJloPX"
+        KF["sftp"] = "46AaCfNpqrv"; KA["sftp"] = "BbcDFiJloPRsX"
         n = split(s, ch, ""); i = 1; wlit = 1; s0 = 1
         while (i <= n) {
             c = ch[i]
@@ -1640,6 +1700,18 @@ done
 READ_TREE="$VERB_START"'((e|f)?grep[[:space:]]+([^;&|]*[[:space:]])?(-[a-z]*r[a-z]*|--recursive|--dereference-recursive|--directories(=|[[:space:]]+)recurse|-d[[:space:]]*recurse)|rg|ag|ack|tar|zip|7z|cpio|pax|scp|xargs)([[:space:]]|$)'
 READS_TREE=0
 grep -qE "$READ_TREE" <<<"$BCMD" && READS_TREE=1
+# KCMD: the command without the key path an ssh, scp, sftp or curl command
+# only authenticates with (#342): `ssh -i <key> host`, `-o
+# IdentityFile=<key>`, `curl --cert <c> --key <k>`. Every other word is
+# still checked, so `ssh -i k.pem host cat k.pem`, `scp -i k.pem k.pem
+# host:` and `curl -d @k.pem` ask. Only for a command the tokenizer follows
+# exactly and that starts no shell, with the program as the command word
+# (not behind sudo, env or a variable); anything else keeps every word.
+# Without lib/secrets.sh the command asks whatever it names.
+KCMD="$COMMAND"
+case "$COMMAND" in
+    *ssh* | *scp* | *sftp* | *curl*) KCMD="$(printf '%s\n' "$COMMAND" | awk -v mode=k "$INERT_AWK")" ;;
+esac
 if [[ "$SECRETS_LIB" == ok ]]; then
     SECRET_FILE=""
     shopt -s nocasematch
@@ -1658,7 +1730,7 @@ if [[ "$SECRETS_LIB" == ok ]]; then
             SECRET_FILE="$_t"
             break
         fi
-    done < <(printf '%s\n' "$COMMAND" | tr '<>|;&()=,' '         ' | awk '
+    done < <(printf '%s\n' "$KCMD" | tr '<>|;&()=,' '         ' | awk '
         { for (i = 1; i <= NF; i++) { t = $i; gsub(/["'"'"'`]/, "", t); if (t != "" && !seen[t]++) print t } }')
     shopt -u nocasematch
     if [[ -n "$SECRET_FILE" ]]; then

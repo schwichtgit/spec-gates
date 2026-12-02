@@ -30,6 +30,16 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   refused too. The value is now left out of the force-push and
   branch-deletion rules where the hook can follow the command's quoting.
   `--force`, `-f` and `+ref` beside a push option are refused as before.
+- **A key path passed to ssh, scp, sftp or curl as the identity no
+  longer asks** (#342). `validate-bash` asked for every command that
+  named a key file, so `ssh -i <key>.pem host ...` needed an approval
+  each time. A key path that is only the value of `-i` or
+  `-o IdentityFile=` of `ssh`, `scp` or `sftp`, or of `--cert`, `--key`
+  or `-E` of `curl`, is now left out of the question. Every other word
+  is still checked (`ssh -i k.pem host cat k.pem` asks), and so is any
+  form the hook cannot follow word by word. Docker commands are judged
+  as before. `docs/how-it-works.md` ("Key files without a prompt") lists
+  the limits and three setups that name no key at all.
 
 ## 0.6.1 — 2026-11-05
 
