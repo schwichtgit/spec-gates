@@ -61,7 +61,7 @@ files must survive the extension being removed.
   check, tests with a coverage floor, a manifest validator). The seed
   infers none. For each, add an entry under
   `hooks.verify-quality.gates` (`"<name>": { "command": "..." }`, plus
-  `timeout_s`, in CPU seconds, for a long one), and ask whether it is slow or needs the
+  `timeout_s` for a long one), and ask whether it is slow or needs the
   network; if so, offer `"skip_at": ["agent"]` (CI always runs it).
 - Offer the settings the seed leaves at their defaults, one question each:
   `git.block_bulk_staging` (refuse `git add`/`git stage` with `-A`,

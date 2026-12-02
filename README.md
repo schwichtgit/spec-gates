@@ -60,7 +60,7 @@ available via `/speckit.gates.ci github --protect`.
 
 **Your own checks, as gates.** Lint, type checks, tests with a coverage
 floor or a manifest validator join the built-in checks as named gates in
-the policy, each reported on its own and run under a CPU time limit. A slow
+the policy, each reported on its own and run under a time limit. A slow
 one can stay out of the Stop hook; CI still runs it, and the parity gate
 proves it did:
 
@@ -209,7 +209,7 @@ Enforcement follows the feature's own completion claim, read from
   change does not fail the criterion: the run reports the paths once,
   as a `[warn] spec` line. At commit and in CI it fails as a mutation.
   A block that leaves a process running
-  at the hang guard fails too. Outside a git work tree blocks fail closed. What the check
+  fails too. Outside a git work tree blocks fail closed. What the check
   covers, and its limits, is in
   [How it works](docs/how-it-works.md#spec-conformance-acceptance-criteria-as-executable-gates).
   Enforced blocks run at every boundary (each agent Stop, each commit
@@ -566,10 +566,14 @@ runs after the shipped checks, so it can add a refusal but never remove
 one. It reads the tool call JSON on stdin (agent hooks) or gets the hook's
 arguments (`commit-msg` gets the message file as `$1`). Exit 0 allows;
 any other exit refuses, with the rule's stderr as the message. A rule that
-cannot be read (including a dangling symlink) refuses, and so does one still
-running after 10 seconds (`GATES_LOCAL_TIMEOUT`, a whole number above 0;
-any other value refuses): it is stopped with every process in its process
-group. A rule that exits but leaves a process running refuses too, and the
+cannot be read (including a dangling symlink) refuses. One still running
+after 10 seconds (`GATES_LOCAL_TIMEOUT`, a whole number above 0; any other
+value refuses) is stopped with every process in its process group, and
+that is inconclusive, not a refusal, since on a loaded machine the time
+says nothing about the rule: the agent hooks ask, naming the rule and
+`no result after <N>s`, and `pre-commit` and `commit-msg` refuse the
+commit as not passed, with `INCONCLUSIVE:` in place of `BLOCKED:`. The
+later rules still run, and a refusal from one of them wins. A rule that exits but leaves a process running refuses too, and the
 process is stopped; a child that leaves the group (`setsid`) is out of
 reach. A child the rule killed without waiting gets the rest of the
 limit to exit, so only one still running at the limit refuses.

@@ -163,7 +163,10 @@ permission mode. The hooks ask:
 - in any state they cannot evaluate.
 
 A project rule in `hooks.local.d` runs before any of these questions, so
-its refusal wins. The hooks never silently allow. Without jq, or for input
+its refusal wins. A rule that gives no result within its time limit
+(`GATES_LOCAL_TIMEOUT`, 10 seconds) is one more question, naming the rule,
+never a refusal at the agent boundary; a commit is refused for it, worded
+`INCONCLUSIVE`. The hooks never silently allow. Without jq, or for input
 that is not valid JSON, they read the field in a raw mode that keeps every
 built-in block rule and still checks `policy.json`, the constitution and
 the project's rules. It reads `protected_files.extra` when it is a list of
@@ -786,24 +789,19 @@ They run after the orchestrator's gates, in key order, each as
 the text report, `--json` and the attestation. `severity` (`error`,
 `warning`, `info`; default `error`) maps a non-zero exit as for any
 gate, and the failure summary follows the rules below. Each runs under a
-CPU time limit: its `timeout_s`, else `gate_timeout_s`, else 600 CPU
-seconds, set with `ulimit -t` in the shell that runs the command, so the
-kernel enforces it and a loaded machine does not fail a gate. A gate over
-its limit fails with `used more than <n>s of CPU time`, whatever its
-severity. The limit is per process: a command that spreads its work over
-several processes has that budget in each, and the threads of one
-process share it, so a multi-threaded tool can use `timeout_s` CPU
-seconds in less wall-clock time. Wall-clock time is a hang guard only,
-ten times the limit and at least 300 seconds, not configurable: a gate
-with no result by then is `inconclusive`, with
-`inconclusive: no result after <g>s (wall) at load <x>`, and its
+time limit: its `timeout_s`, else `gate_timeout_s`, else 600 seconds of
+wall-clock time. No verdict depends on it: a gate with no result by then
+is `inconclusive`, never failed, whatever its severity, with
+`inconclusive: no result after <n>s (wall) at load <x>`, and its
 process group is stopped (TERM, a two-second grace, KILL); a process
 that leaves the group (a new session, a double fork) is not tracked.
-An inconclusive gate is not failed and never passed, whatever its
-severity: the run exits `3`, the Stop hook lets the agent stop and warns,
-naming the gate, and pre-commit and CI refuse it. Where `ulimit -t`
-cannot be set (a lower hard limit is already in force) the run says so
-once and the guard alone applies. A
+An inconclusive gate has not passed either: the run exits `3`, the Stop
+hook lets the agent stop and warns, naming the gate, and pre-commit and
+CI refuse it. Unlike an accept block, a project gate gets no CPU limit: a
+build daemon it starts would inherit the limit and die of it later,
+outside any gate. A gate command that itself exits `3` (a nested
+`verify.sh` with an inconclusive gate, say) is an ordinary non-zero exit
+and maps through the severity: any command can exit 3. A
 command that cannot start (exit 126 or 127) fails with `command not
 found or not executable`. Project gates are not read-only by contract,
 unlike accept blocks: a gate may write files (a coverage report, a
@@ -827,7 +825,7 @@ in the attestation. The parity gate proves it: at CI every declared gate
 must have run, and at an earlier boundary every declared gate that did
 not run must carry a declaration naming that boundary; otherwise parity
 fails with `declared gates not run at <boundary>: <names>`. Doctor lists
-each gate with its severity, CPU time limit and skips.
+each gate with its severity, time limit and skips.
 
 **The built-in walk on its own.** `verify.sh --walk` runs only the
 built-in per-tool walk (prettier, markdownlint, shellcheck, as the
@@ -855,8 +853,8 @@ directories (a sandbox, a fixture) are unaffected. A gate that runs
 run, is refused the same way.
 
 Exit codes: `0` green, `1` internal error, `2` gate failure, `3` no
-failure but at least one gate inconclusive (a project gate or accept
-block stopped by its hang guard): not green. The Stop hook allows the
+failure but at least one gate inconclusive (a project gate stopped at
+its time limit, an accept block stopped by its hang guard): not green. The Stop hook allows the
 stop on `3` with a warning that names what gave no result; pre-commit
 and CI refuse it like any non-zero exit, and the report, the summary
 line (`inconclusive=N`), `--json` (`"inconclusive": N`, gate status
@@ -902,8 +900,8 @@ of `*`), and the attestation still carries no tool output.
 `GATES_VERBOSE=1` streams each gate's output to stderr as it runs, under
 a `gates: output of <gate>` line. Its output then passes through `tee`,
 so a background process a gate command leaves running keeps the gate
-open until that process exits (for a project gate, at most its hang
-guard, after which the gate is inconclusive).
+open until that process exits (for a project gate, at most its time
+limit, after which the gate is inconclusive).
 
 **Output and secrets.** The forge masks registered secrets in the job
 log, never in a file: an uploaded artifact holds the output as written,
@@ -1202,18 +1200,22 @@ tool gates and before `parity`:
    `enforced-inconclusive` and the `spec` gate is `inconclusive` (at
    `spec.severity: warning` it warns, as a failure would): the Stop hook
    lets the agent stop with a warning naming the criterion, a commit is
-   refused and the CI job is red. On macOS a process that ignores SIGXCPU
-   is not stopped by the limit; the guard stops it. An accept block that
+   refused and the CI job is red. A limit of the mechanism: on macOS a
+   process that ignores SIGXCPU is not stopped by the limit, so it is
+   stopped by the guard, and if it ends before the guard it has passed
+   over budget (Linux ends it with SIGKILL five CPU seconds past the
+   budget, an ordinary failure). An accept block that
    asserts elapsed time is still load-dependent, and that is the block's
    own defect.
 
    No process may outlive its block. Every process the block starts
    inherits the write end of a FIFO on descriptor 7, which the gate reads
    to EOF: the block ends when the last holder has exited. That EOF is
-   awaited for the rest of the block's hang guard, so a child the block
-   killed without waiting passes however long its exit takes on a loaded
-   machine, and no fixed grace decides. A process still holding the
-   descriptor at the guard, or left in the block's process group after
+   awaited for `spec.timeout_s` seconds from the exit of the block's own
+   shell (not for the hang guard: the block has given its result), so a
+   child the block killed without waiting passes however long the block
+   ran. A process still holding the
+   descriptor then, or left in the block's process group after
    the EOF (one that closed the descriptor), is stopped and fails the
    block with `left a process running after it exited (stopped)`. A child
    that leaves the group or the session (`set -m`, `setsid`, a double

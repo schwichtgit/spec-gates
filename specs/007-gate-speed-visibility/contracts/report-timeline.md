@@ -54,7 +54,9 @@ attestation (below) lists them with their reasons.
 }
 ```
 
-`result`: `pass`, `fail`, `timeout`, `mutation`, `covered`. The feature 001
+`result`: `pass`, `fail`, `timeout`, `mutation`, `covered`, and, added
+with the hang guard, `inconclusive` (a block stopped by it; `timeout` is a
+block over its CPU budget). The feature 001
 attestation schema gains `blocks_covered` and `blocks[]` as optional
 properties.
 

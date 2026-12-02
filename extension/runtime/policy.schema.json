@@ -343,7 +343,7 @@
           "maximum": 86400,
           "default": 600,
           "x-since": "0.5.0",
-          "description": "CPU time limit in seconds for project gates without their own timeout_s (verify-quality only), enforced by the kernel (ulimit -t), per process. A gate over it fails. Wall-clock time is only a hang guard (ten times this value, at least 300 s): a gate with no result by then is inconclusive and its process group is stopped."
+          "description": "Time limit in wall-clock seconds for project gates without their own timeout_s (verify-quality only). A gate with no result by then is inconclusive, not failed and not passed, and its process group is stopped."
         },
         "test_severity": {
           "type": "string",
@@ -368,13 +368,13 @@
           "type": "string",
           "enum": ["error", "warning", "info"],
           "default": "error",
-          "description": "How a non-zero exit maps: error fails the run, warning and info warn. A gate over its CPU time limit or a command that cannot start fails whatever the severity; a gate stopped by the hang guard is inconclusive whatever the severity."
+          "description": "How a non-zero exit maps: error fails the run, warning and info warn. A command that cannot start fails whatever the severity; a gate stopped at its time limit is inconclusive whatever the severity."
         },
         "timeout_s": {
           "type": "integer",
           "minimum": 1,
           "maximum": 86400,
-          "description": "CPU time limit in seconds (see gate_timeout_s); default gate_timeout_s, else 600."
+          "description": "Time limit in wall-clock seconds (see gate_timeout_s); default gate_timeout_s, else 600."
         },
         "skip_at": {
           "type": "array",
