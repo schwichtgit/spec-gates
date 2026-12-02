@@ -103,6 +103,10 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   failures** (found downstream). `canary.sh`, and so `doctor.sh --canary`
   and `project.sh`, unsets `GATES_TIMELINE` and `GATES_PROGRESS` for its
   own runs. `pr-check.sh` never read them.
+- **The tree-drift warning names the paths** (found downstream). Below
+  `gates: warning: the gate judges the working tree, not this commit`,
+  `pre-commit` lists the changed and the untracked paths, the first five
+  of each, then `and N more`.
 
 ## 0.6.1 — 2026-11-05
 
