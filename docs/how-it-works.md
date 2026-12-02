@@ -52,7 +52,9 @@ spec-gates uses four of them:
   the command without its data: quoted heredoc bodies not fed to a shell,
   literal commit messages and `gh` bodies, redirect targets; force push
   with `-f`, `--force`, `--force-with-lease`, `--mirror` or a `+ref`
-  refspec, hard reset, `chmod 777`, piping a download into a shell,
+  refspec, read as push arguments and not from the value of `-o` or
+  `--push-option`, so a merge request description that says `--force`
+  forces nothing, hard reset, `chmod 777`, piping a download into a shell,
   discarding the whole working tree with `git checkout`, `git restore` or
   `git rm` of `.`, `:/` or other pathspec magic in any option order,
   `git checkout -f`, `git switch -f` or `--discard-changes`,

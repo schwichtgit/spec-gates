@@ -107,6 +107,8 @@ BLOCKED=""
 # changes files; a redirect is read from BCMD, so `grep x > <protected
 # path>` still asks. A command whose quoting the tokenizer cannot follow
 # exactly, or that also runs a shell, eval or xargs, is left as it is.
+# mode=f serves the force-push rules instead: it blanks only the value of
+# a `git push` -o or --push-option (FCMD below).
 inert_awk() {
     cat <<'AWK'
     # mode=b: the command with literal commit messages (and gh bodies,
@@ -116,9 +118,38 @@ inert_awk() {
     # command substitution other than the quoted heredoc, a heredoc, a
     # comment) and a command that feeds a shell, eval or xargs print the
     # command unchanged.
+    # mode=f: only the value of a `git push` -o / --push-option blanked,
+    # which is text for the server, not a push argument.
     # The last path component; split, as sub(/.*\//) is quadratic on a
     # long word in BWK awk (macOS, #231).
     function base(w,    n, p) { n = split(w, p, "/"); return n ? p[n] : "" }
+    # pushopt <word as written>: the word to print for an argument of
+    # `git push`. An attached value (-o<v>, -uo<v>) becomes
+    # --push-option='', so no bare -o is left to take the next word; the
+    # value of --repo, --receive-pack or --exec is kept as it is, and is
+    # not read as an option. git also takes a unique prefix of a long
+    # option (--rep is --repo), and a word the shell expands may be one:
+    # after a long option this does not know, or an expanded word, nothing
+    # more is blanked.
+    function pushopt(o,    k, h) {
+        if (pov) { k = pov; pov = 0; return k == 1 ? "''" : o }
+        if (pdd) return o
+        if (wt == "--") { pdd = 1; return o }
+        if (wt == "--push-option") { pov = 1; return o }
+        if (wt == "--repo" || wt == "--receive-pack" || wt == "--exec") { pov = 2; return o }
+        if (wt ~ /^--push-option=/) return "--push-option=''"
+        if (!wlit) { pdd = 1; return o }
+        if (wt ~ /^--/ && wt !~ /=/ \
+            && wt !~ /^--(all|branches|mirror|tags|delete|prune|dry-run|porcelain|force|force-with-lease|force-if-includes|follow-tags|no-follow-tags|atomic|no-atomic|signed|no-signed|set-upstream|thin|no-thin|quiet|verbose|progress|no-progress|verify|no-verify|ipv4|ipv6|no-recurse-submodules)$/) {
+            pdd = 1; return o
+        }
+        if (wt ~ /^-[ufdnvq46]*o/) {
+            k = index(wt, "o"); h = substr(wt, 1, k - 1)
+            if (k == length(wt)) { pov = 1; return o }
+            return (h == "-" ? "" : h " ") "--push-option=''"
+        }
+        return o
+    }
     function endword(   o) {
         if (!inw) return
         o = rw
@@ -129,6 +160,8 @@ inert_awk() {
             if (pend) pend = 0
             else if (wt ~ /^(-C|-c|--git-dir|--work-tree|--namespace)$/) pend = 1
             else if (wt !~ /^-/) sub_ = wt
+        } else if (mode == "f") {
+            if (cmd == "git" && sub_ == "push") o = pushopt(o)
         } else if (sub_ == "commit" && wlit) {
             if (prev ~ /^-[a-zA-Z]*m$/ || prev == "--message") o = "''"
             else if (wt ~ /^--message=/) o = "--message=''"
@@ -148,6 +181,7 @@ inert_awk() {
         if (cmd ~ /^(grep|egrep|fgrep|cat|head|tail|wc|ls|stat|diff|cmp|echo|printf|type|which|cd|pushd|popd|true)$/)
             for (k = s0; k <= np; k++) ro[k] = 1
         s0 = np + 1; cmd = ""; sub_ = ""; pend = 0; prev = ""; redir = 0
+        pov = 0; pdd = 0
     }
     function emit(c) { pc[++np] = c }
     # A "$(cat <<'X' ... X)" heredoc at position p of s: its end, or 0.
@@ -365,7 +399,16 @@ push the rewritten history to a new branch, or let the forge rebase the merge re
 A human can run the force push outside the agent. With git.allow_force_with_lease_on_branches,
 git push --force-with-lease <remote> <branch> to a branch other than main, master and the
 remote's default branch is allowed."
-if grep -qE 'git\s+push\s+(.*\s)?(-f|--force)(\s|$)' <<<"$COMMAND"; then
+# FCMD: the command with the value of each `git push` -o / --push-option
+# blanked: a merge request description that says "--force" forces nothing.
+# Only where the tokenizer follows the quoting and the command starts no
+# shell; otherwise FCMD is the command as written, and the text match
+# below still refuses (`bash -c "git push --force"`).
+FCMD="$COMMAND"
+if [[ "$COMMAND" == *push* ]]; then
+    FCMD="$(printf '%s\n' "$COMMAND" | awk -v mode=f "$INERT_AWK")"
+fi
+if grep -qE 'git\s+push\s+(.*\s)?(-f|--force)(\s|$)' <<<"$FCMD"; then
     BLOCKED="git push --force$FORCE_ALT"
 fi
 
@@ -468,7 +511,8 @@ bulk_staging_on() {
 #                `checkout -f` without a pathspec, `switch -f` or
 #                `--discard-changes`, `stash clear`
 #   FORCE <what> a force push (#194): -f, --force, --force-with-lease,
-#                --mirror or a `+ref` refspec
+#                --mirror or a `+ref` refspec; read from FCMD, so not from
+#                the value of -o / --push-option
 #   PUSHDEL <what>  a remote branch deletion: `:ref`, -d, --delete
 # Arguments come from xargs (`xargs git add < list`) are unknown (BULKQ).
 # A `cd <dir>` segment moves the directory later relative paths resolve
@@ -703,9 +747,18 @@ git_scan() {
                             --all | --branches | --tags) lease_all="$t" ;;
                             --push-option | --repo | --receive-pack | --exec) pskip=1 ;;
                             --*) ;;
-                            -*f*) printf 'FORCE git push %s\n' "$t" ;;
-                            -*d*) printf 'PUSHDEL git push %s\n' "$t" ;;
-                            -o) pskip=1 ;;
+                            -?*)
+                                # The flags of a cluster end at its -o,
+                                # whose value follows or is attached
+                                # (-omerge_request.description=fix).
+                                head_before "${t:1}" '[o]'
+                                if [[ "$HB" == *f* ]]; then
+                                    printf 'FORCE git push %s\n' "$t"
+                                elif [[ "$HB" == *d* ]]; then
+                                    printf 'PUSHDEL git push %s\n' "$t"
+                                fi
+                                if [[ "${t:1}" == "${HB}o" ]]; then pskip=1; fi
+                                ;;
                         esac
                     fi
                     # `+ref` forces that ref; `:ref` deletes it.
@@ -875,7 +928,7 @@ git_scan() {
                 printf 'LEASE %s\t%s\n' "$base" "${pos[*]:-}"
             fi
         fi
-    done < <(printf '%s\n' "$COMMAND" | awk '
+    done < <(printf '%s\n' "$FCMD" | awk '
         # A `...` substitution is an argument this cannot resolve: it
         # stands in as $SUBST, and its own text is scanned as a command.
         { s = $0; inner = ""

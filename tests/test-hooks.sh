@@ -2719,6 +2719,38 @@ for c in 'git push --force-with-lease origin trunk' 'git push --force-with-lease
 done
 fw_check "policy on, without jq: the default branch still refused" 2 'git push --force-with-lease origin trunk' PATH="$NOJQ"
 
+echo ""
+echo "=== force push: the text of a push option forces nothing ==="
+# The value of -o / --push-option is text for the server (a merge request
+# title or description). "--force", "-f", "+ref" or ":ref" inside it is no
+# push argument; outside it, each still counts.
+printf '%s' '{ "hooks": {} }' >"$FW/w/.specify/gates/policy.json"
+# shellcheck disable=SC2016  # literal command text under test
+for c in 'git push -o merge_request.description="Use --force only by hand" origin feat/x' \
+    "git push -o 'merge_request.title=fix: drop -f and +main' origin feat/x" \
+    'git push --push-option="note: --force, -f, +refs and :old" origin feat/x' \
+    "git push --push-option 'see --mirror and :old' origin feat/x" \
+    'git push -omerge_request.description=fix origin feat/x' \
+    'git push -omerge_request.description=fix origin feat/x # as written, with a comment' \
+    'git push -uo "says --force" origin feat/x' \
+    'git push -o merge_request.create -o merge_request.description="a -f b" origin feat/x'; do
+    check "push option text allowed: $c" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$FW/w' '$HOOKS/validate-bash.sh') && [[ -z \"\$out\" ]]" _ "$(fw_payload "$c")"
+done
+fw_payload 'git push -o merge_request.description="Use --force only by hand" origin feat/x' >"$WORKDIR/po.json"
+check "push option text allowed without jq" 0 bash -c "PATH='$NOJQ' CLAUDE_PROJECT_DIR='$FW/w' '$HOOKS/validate-bash.sh' <'$WORKDIR/po.json' >/dev/null"
+# shellcheck disable=SC2016
+for c in 'git push -o ci.skip --force origin feat/x' 'git push -o "a b" -f origin feat/x' \
+    'git push -o "says --force" origin +feat/x' 'git push -oci.skip -uf origin main' \
+    'git push -o \" --force origin feat/x' "bash -c 'git push -o x --force origin feat/x'" \
+    'git push --repo -o --force' 'git push -o "at $(date)" --force origin feat/x' \
+    "git push -o 'a' origin feat/x; git push -f origin feat/x" \
+    'git push --push-option=x --mirror origin' 'git push -o x --force-with-lease origin feat/x' \
+    'git push --rep -o --force origin main' 'git push --exe -o --force' 'git push --receive -o -f origin main' \
+    'git push $OPTS -o --force origin main'; do
+    fw_check "a force push beside a push option still refused: $c" 2 "$c"
+done
+askcheck "a branch deletion beside a push option still asks" "$(fw_payload 'git push -o "keep :old" origin :old')" validate-bash.sh CLAUDE_PROJECT_DIR="$FW/w"
+
 # ===========================================================================
 # The covering script (feature 007, spec.cover.script) is protected like the
 # policy at every boundary, whatever protected_files.extra says: the agent

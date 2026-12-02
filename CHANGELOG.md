@@ -22,6 +22,14 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   with plain `cat`. An input that cannot be read asks in the three
   PreToolUse hooks; `post-edit` and `format-changed` report it and exit 1
   without formatting.
+- **A push option whose text says `--force` is not a force push** (found
+  downstream). `validate-bash` refused
+  `git push -o merge_request.description="... --force ..."` as a force
+  push, and read `-f`, `+ref` and `:ref` inside a `-o` or `--push-option`
+  value the same way; an attached `-o<value>` with an `f` in it was
+  refused too. The value is now left out of the force-push and
+  branch-deletion rules where the hook can follow the command's quoting.
+  `--force`, `-f` and `+ref` beside a push option are refused as before.
 
 ## 0.6.1 — 2026-11-05
 
