@@ -482,6 +482,17 @@ printf '%s' '{ "hooks": { "verify-quality": { "orchestrator": "custom", "severit
     >"$GF/.specify/gates/policy.json"
 check "failing gate -> commit blocked" 1 \
     bash -c "cd '$GF' && echo b >b.txt && git add b.txt && git commit -q -m 'feat: b'"
+# A gate with no result at its hang guard is inconclusive (verify.sh exits
+# 3): the commit is refused as not passed, in those words, not as failed.
+# The hang is a read on a FIFO nobody writes; the guard is the test
+# override.
+mkfifo "$WORKDIR/git-hang.fifo"
+printf '%s' "{ \"hooks\": { \"verify-quality\": { \"orchestrator\": \"none\", \"severity\": \"error\", \"gates\": { \"hung\": { \"command\": \"read x <'$WORKDIR/git-hang.fifo'\", \"timeout_s\": 1 } } } } }" \
+    >"$GF/.specify/gates/policy.json"
+check "inconclusive gate -> commit refused" 1 \
+    bash -c "cd '$GF' && GATES_TEST=1 GATES_TEST_GUARD_S=1 git commit -q -m 'feat: b' >'$WORKDIR/inconclusive.out' 2>&1"
+check "inconclusive gate -> the refusal says inconclusive, not failed" 0 \
+    bash -c "grep -q 'Quality gate inconclusive at the git boundary' '$WORKDIR/inconclusive.out' && grep -q '\[inconclusive\] hung' '$WORKDIR/inconclusive.out' && ! grep -q 'Quality gate failed' '$WORKDIR/inconclusive.out'"
 
 # policy git.block_main_commits=false lets a main commit through (green gate).
 printf '%s' '{ "hooks": { "verify-quality": { "orchestrator": "custom", "severity": "error", "custom_command": "true" } }, "git": { "block_main_commits": false } }' \

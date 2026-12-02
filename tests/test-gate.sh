@@ -907,26 +907,83 @@ expect "the summary joins the first and the last non-empty line (#296)" \
 expect "a single output line is not repeated (#296)" \
     "$(grep -c '^  \[fail\] one -- only-line-296$' <<<"$OUT" || true)" 1
 
+# timeout_s counts CPU seconds (a kernel limit), so the verdict does not
+# depend on the load: a gate that computes past it fails whatever its
+# severity, a gate that only waits is not cut at it. No sleep or measured
+# time decides these: a busy loop uses the CPU, a hang is a read on a FIFO
+# nobody writes, and the hang guard is the test override
+# GATES_TEST_GUARD_S (read only under GATES_TEST=1).
 PG="$WORKDIR/pg-timeout"
 project "$PG" '{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error",
-    "gates": { "slow": { "command": "echo SLOW-OUTPUT; sleep 30", "timeout_s": 2, "severity": "warning" } } } } }'
-T0="$(date +%s)"
+    "gates": { "busy": { "command": "echo BUSY-OUTPUT; while :; do :; done", "timeout_s": 1, "severity": "warning" },
+               "waits": { "command": "sleep 2", "timeout_s": 1 } } } } }'
 OUT="$(pg_run "$PG" --boundary ci)"
-T1="$(date +%s)"
-expect_has "a timed-out gate fails, whatever its severity (exit 2)" "$OUT" "EXIT=2"
-expect_has "the summary names the limit" "$OUT" "  [fail] slow -- timeout after 2s"
-TOTAL=$((TOTAL + 1))
-if [[ $((T1 - T0)) -le 6 ]]; then
-    echo "PASS: a 2 s limit on sleep 30 ends the run within 6 s"
-    PASS=$((PASS + 1))
-else
-    echo "FAIL: the timed-out run took $((T1 - T0))s"
-    FAIL=$((FAIL + 1))
-fi
+expect_has "a gate over its CPU budget fails, whatever its severity (exit 2)" "$OUT" "EXIT=2"
+expect_has "the summary names the CPU budget" "$OUT" "  [fail] busy -- used more than 1s of CPU time"
+expect_has "a gate that waits past timeout_s passes" "$OUT" "  [pass] waits"
+expect "attestation: the reason is the CPU budget" "$(pg_att "$PG" '.gates[] | select(.name == "busy") | [.result, .reason]')" \
+    '["fail","used more than 1s of CPU time"]'
 # The policy-wide default applies to a gate without timeout_s.
 project "$PG" '{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error", "gate_timeout_s": 1,
-    "gates": { "slow": { "command": "sleep 30" } } } } }'
-expect_has "gate_timeout_s is the default limit" "$(pg_run "$PG" --boundary ci)" "  [fail] slow -- timeout after 1s"
+    "gates": { "busy": { "command": "while :; do :; done" } } } } }'
+expect_has "gate_timeout_s is the default limit" "$(pg_run "$PG" --boundary ci)" "  [fail] busy -- used more than 1s of CPU time"
+# A gate with no result at the hang guard is stopped and inconclusive,
+# whatever its severity: the run is not green (exit 3) and not failed.
+PGH="$WORKDIR/pg-hang.fifo"
+mkfifo "$PGH"
+project "$PG" "{ \"hooks\": { \"verify-quality\": { \"orchestrator\": \"none\", \"severity\": \"error\",
+    \"gates\": { \"hung\": { \"command\": \"echo HUNG-OUTPUT; echo \$\$ >'$WORKDIR/pg-hang.pid'; read x <'$PGH'\", \"timeout_s\": 1, \"severity\": \"warning\" } } } } }"
+# This run also shows the gate's output and pid file, so its guard is 5 s:
+# a loaded machine does not reach it before the command has started.
+OUT="$(GATES_TEST=1 GATES_TEST_GUARD_S=5 pg_run "$PG" --boundary ci)"
+expect_has "a hung gate is not green: exit 3" "$OUT" "EXIT=3"
+expect_has "the gate is inconclusive, with the guard" "$OUT" "  [inconclusive] hung -- inconclusive: no result after 5s (wall)"
+expect_has "the summary line counts it apart from failures" "$OUT" "gates: boundary=ci failed=0 warnings=0 inconclusive=1"
+expect_has "its output is kept and, at ci, shown like a failure's" "$OUT" "    | HUNG-OUTPUT"
+expect_has "the parity gate counts it as run" "$OUT" "  [pass] parity"
+expect "nothing is reported as failed" "$(grep -c '\[fail\]' <<<"$OUT" || true)" 0
+expect "the hung gate's process is stopped" \
+    "$(kill -0 "$(cat "$WORKDIR/pg-hang.pid")" 2>/dev/null && echo alive || echo stopped)" stopped
+expect "attestation: exit 3, result inconclusive, the guard as reason" \
+    "$(pg_att "$PG" '[.exit, (.gates[] | select(.name == "hung") | .result, (.reason | test("^inconclusive: no result after 5s \\(wall\\)( at load [0-9.]+)?$")))]')" \
+    '[3,"inconclusive",true]'
+expect "--json: inconclusive is counted apart" \
+    "$(GATES_TEST=1 GATES_TEST_GUARD_S=1 CLAUDE_PROJECT_DIR="$PG" bash "$PG/.specify/gates/verify.sh" --boundary ci --json 2>/dev/null \
+        | jq -c '[.failed, .warnings, .inconclusive, (.gates[] | select(.name == "hung") | .status)]')" '[0,0,1,"inconclusive"]'
+PGTL="$WORKDIR/pg-hang.tl"
+GATES_TEST=1 GATES_TEST_GUARD_S=1 GATES_TIMELINE="$PGTL" GATES_PROGRESS="$PGTL.progress" pg_run "$PG" --boundary ci >/dev/null
+expect "timeline and progress name the result" \
+    "$(grep -c "^hung	ci	[0-9]*	[0-9]*	inconclusive	inconclusive: no result after 1s (wall)" "$PGTL" || true):$(grep -c -E 'end hung inconclusive [0-9]+s$' "$PGTL.progress" || true)" "1:1"
+# gates_run_limited (lib/watch.sh), read directly: the kind tells the CPU
+# budget from the guard, with and without the output streamed. A status of
+# 152 from the command is the CPU limit; a command that ends in time keeps
+# its own status.
+limited() { # [env...] <cpu-s> <cmd...>: "<rc>|<kind>|<detail>"
+    (
+        while [[ "$1" == *=* ]]; do
+            export "${1?}"
+            shift
+        done
+        # shellcheck source=../extension/runtime/lib/watch.sh disable=SC1091
+        source "$REPO_ROOT/extension/runtime/lib/watch.sh"
+        rc=0
+        before="$(ulimit -St)"
+        gates_run_limited "$1" "$WORKDIR/limited.out" "${@:2}" 2>/dev/null || rc=$?
+        # The limit is set for the command only, never in the caller.
+        [[ "$(ulimit -St)" == "$before" ]] || GATES_WATCH_KIND="caller-limited"
+        printf '%s|%s|%s\n' "$rc" "$GATES_WATCH_KIND" "${GATES_WATCH_DETAIL:-}"
+    )
+}
+expect "limited: a busy command ends with 152, kind cpu" "$(limited 1 sh -c 'while :; do :; done')" \
+    "152|cpu|used more than 1s of CPU time"
+expect "limited: streamed output does not change it" "$(limited GATES_WATCH_STREAM=1 1 sh -c 'while :; do :; done')" \
+    "152|cpu|used more than 1s of CPU time"
+expect "limited: a quick command keeps its status" "$(limited 1 sh -c 'exit 3')|$(limited 1 true)" "3|||0||"
+expect "limited: a hang is inconclusive at the guard" \
+    "$(limited GATES_TEST=1 GATES_TEST_GUARD_S=1 5 sh -c "read x <'$PGH'")" "124|inconclusive|inconclusive: no result after 1s (wall)"
+expect "limited: a command that ignores SIGXCPU is stopped by the guard" \
+    "$(limited GATES_TEST=1 GATES_TEST_GUARD_S=3 1 sh -c 'trap "" XCPU; while :; do :; done')" \
+    "124|inconclusive|inconclusive: no result after 3s (wall)"
 
 PG="$WORKDIR/pg-missing"
 project "$PG" '{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error",
@@ -974,7 +1031,7 @@ project "$PG" '{ "hooks": { "verify-quality": { "orchestrator": "none", "severit
 expect "--dry-run plans each project gate with its command and limit, runs none" \
     "$(CLAUDE_PROJECT_DIR="$PG" bash "$PG/.specify/gates/verify.sh" --boundary ci --dry-run --json 2>/dev/null \
         | jq -c '[.gates[] | select(.name == "a" or .name == "b") | [.status, .detail]]'):$(find "$PG" -maxdepth 1 -name 'ran-*' | wc -l | tr -d ' ')" \
-    '[["planned","touch ran-a (time limit 900s)"],["planned","touch ran-b (time limit 5s)"]]:0'
+    '[["planned","touch ran-a (CPU time limit 900s)"],["planned","touch ran-b (CPU time limit 5s)"]]:0'
 
 # A policy without gates: the same gates, results and report as before.
 PG="$WORKDIR/pg-none"
@@ -1031,7 +1088,7 @@ ran >/dev/null
 expect "--dry-run plans a skipped gate and names the skip" \
     "$(CLAUDE_PROJECT_DIR="$PG" bash "$PG/.specify/gates/verify.sh" --boundary agent --dry-run --json 2>/dev/null \
         | jq -r '.gates[] | select(.name == "build") | "\(.status): \(.detail)"' | sed "s|$PG|PG|"):$(ran)" \
-    "planned: touch 'PG/ran-build' (time limit 600s; skipped by declaration at agent):none"
+    "planned: touch 'PG/ran-build' (CPU time limit 600s; skipped by declaration at agent):none"
 
 # --- verify.sh --walk (feature 006, US3): the built-in walk alone ---
 # The policy's orchestrator and project gate both fail, so a walk that ran

@@ -526,19 +526,78 @@ OUT="$(gate_out "$D")"
 expect_contains "#237: quoted, arithmetic, here-string and comment << open no heredoc" \
     "$OUT" "specs/210-neghd3/tasks.md:5: a ! command other than the last one"
 
-# --- timeout (R4) and mutation (R5) ---
+# --- CPU budget, hang guard (R4) and mutation (R5) ---
 echo ""
-echo "=== timeout and mutation detection ==="
+echo "=== CPU budget, hang guard and mutation detection ==="
 
+# spec.timeout_s counts CPU seconds under a kernel limit, so a verdict does
+# not depend on the load: a block that computes past it fails, a block
+# that only waits is not cut at it. Wall-clock time is the hang guard
+# only, and a block it stops is inconclusive. Nothing here is decided by a
+# sleep or a measured time: a busy loop uses the CPU, a hang is a read on
+# a FIFO nobody writes (outside the repository), and the guard is the
+# test override GATES_TEST_GUARD_S, read only under GATES_TEST=1.
+BUDGET1='{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error" } }, "spec": { "timeout_s": 1 } }'
 D="$WORKDIR/timeout"
-project "$D" '{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error" } }, "spec": { "timeout_s": 1 } }'
-mkfeature "$D" 300-slow Complete <<'EOF'
-- [x] T001 Hangs, in a child process that outlives a top-level kill
+project "$D" "$BUDGET1"
+mkfeature "$D" 300-busy Complete <<'EOF'
+- [x] T001 Computes without end
 
   ```accept
-  bash -c 'sleep 2; touch late.txt'
+  while :; do :; done
   ```
 EOF
+OUT="$(gate_out "$D")"
+expect_contains "a block over its CPU budget fails the run" "$OUT" "EXIT=2"
+expect_contains "the failure names the CPU budget" "$OUT" 'FAILED (used more than 1s of CPU time (exit 152))'
+expect "over the CPU budget is a failure, not inconclusive" "$(grep -c -i 'inconclusive' <<<"$OUT" || true)" 0
+# A process the block starts runs under the same budget. Its status 152
+# fails the block as the block's own would; a block that handles the
+# status fails (or passes) by its own exit, and the output it kept shows
+# the shell's report of the child.
+mkfeature "$D" 300-busy Complete <<'EOF'
+- [x] T001 Starts a process that computes without end
+
+  ```accept
+  bash -c 'while :; do :; done'
+  ```
+- [x] T002 Starts one and handles its status
+
+  ```accept
+  bash -c 'while :; do :; done' || exit 7
+  ```
+EOF
+OUT="$(gate_out "$D")"
+expect_contains "a child over the budget fails its block as the CPU limit" "$OUT" \
+    '"T001 Starts a process that computes without end" -- FAILED (used more than 1s of CPU time (exit 152))'
+expect_contains "a block that handles the child's status fails by its own exit" "$OUT" \
+    '"T002 Starts one and handles its status" -- FAILED (exit 7)'
+expect "the kept output shows the shell's report of the child" \
+    "$(grep -c -i -E '^  \| .*cpu ?time limit exceeded' <<<"$OUT" || true)" 2
+# Waiting uses no CPU: two seconds of it pass under a budget of one.
+mkfeature "$D" 300-busy Complete <<'EOF'
+- [x] T001 Waits longer than the budget
+
+  ```accept
+  sleep 2
+  ```
+EOF
+OUT="$(gate_out "$D")"
+expect_contains "a block that waits past timeout_s passes" "$OUT" "EXIT=0"
+
+# The hang guard: ten times the budget, at least 300 s, and smaller only
+# for the test suite.
+# shellcheck disable=SC2016  # expanded by the inner bash
+guard_of() { # [env...] <cpu-s>
+    env -u GATES_TEST -u GATES_TEST_GUARD_S "${@:1:$#-1}" bash -c \
+        'source "$1/extension/runtime/lib/watch.sh"; gates_watch_guard "$2"; printf "%s" "$GATES_WATCH_GUARD"' \
+        _ "$REPO_ROOT" "${@:$#}"
+}
+expect "the guard is at least 300 s" "$(guard_of 1)/$(guard_of 30)" "300/300"
+expect "the guard is ten times the budget" "$(guard_of 31)/$(guard_of 600)" "310/6000"
+expect "GATES_TEST_GUARD_S alone does not change the guard" "$(guard_of GATES_TEST_GUARD_S=1 30)" "300"
+expect "GATES_TEST=1 GATES_TEST_GUARD_S sets it" "$(guard_of GATES_TEST=1 GATES_TEST_GUARD_S=2 30)" "2"
+
 # Load sources faked (#264): a load file in place of /proc/loadavg, and
 # sysctl and uptime stubs first on PATH that fail unless told otherwise.
 LOADSTUB="$WORKDIR/load-stubs"
@@ -549,24 +608,137 @@ printf '#!/bin/sh\n[ -n "$FAKE_SYSCTL" ] || exit 1\nprintf "%%s\\n" "$FAKE_SYSCT
 printf '#!/bin/sh\n[ -n "$FAKE_UPTIME" ] || exit 1\nprintf "%%s\\n" "$FAKE_UPTIME"\n' >"$LOADSTUB/uptime"
 chmod +x "$LOADSTUB/sysctl" "$LOADSTUB/uptime"
 printf '48.20 30.10 20.00 3/512 4242\n' >"$WORKDIR/loadavg"
-OUT="$(GATES_SPEC_LOADAVG_FILE="$WORKDIR/loadavg" PATH="$LOADSTUB:$PATH" gate_out "$D")"
-expect_contains "hung block blocks the run" "$OUT" "EXIT=2"
-expect_contains "timeout is named with the budget and the load" "$OUT" "timeout after 1s at load 48.20"
-# Issue #136: the watchdog kills the block's whole process group, so the
-# child's late write never lands after verify has returned.
-sleep 3
+
+# A block with no result at the guard is stopped and inconclusive: the run
+# is not green (exit 3) and not failed, and the report, the summary line,
+# --json and the attestation say so. Where a run must also show what a
+# block did before the guard (its output, a pid file, another block's own
+# verdict) the guard is 5 s, so a loaded machine does not get there first;
+# where the hang is all that is asserted it is 1 s.
+HANG="$WORKDIR/hang.fifo"
+mkfifo "$HANG"
+D="$WORKDIR/hang"
+project "$D" "$BUDGET1"
+mkfeature "$D" 300-hang Complete <<EOF
+- [x] T001 Waits for something that never comes
+
+  \`\`\`accept
+  echo started
+  bash -c 'echo \$\$ >"$WORKDIR/hang.pid"; read -r x <"$HANG"; touch late.txt'
+  \`\`\`
+EOF
+OUT="$(GATES_TEST=1 GATES_TEST_GUARD_S=5 GATES_SPEC_LOADAVG_FILE="$WORKDIR/loadavg" PATH="$LOADSTUB:$PATH" gate_out "$D")"
+expect_contains "a hung block is not green: exit 3" "$OUT" "EXIT=3"
+expect_contains "the block is reported inconclusive, with the guard and the load" "$OUT" \
+    'spec: 300-hang: "T001 Waits for something that never comes" -- INCONCLUSIVE (no result after 5s (wall) at load 48.20):'
+expect_contains "the block's output so far is shown" "$OUT" "  | started"
+expect_contains "the spec gate is inconclusive, not failed" "$OUT" \
+    '  [inconclusive] spec -- 300-hang: "T001 Waits for something that never comes": inconclusive: no result after 5s (wall) at load 48.20'
+expect_contains "the summary line counts it apart from failures" "$OUT" "gates: boundary=ci failed=0 warnings=0 inconclusive=1"
+expect "nothing is reported as failed" "$(grep -c -e 'FAILED' -e '\[fail\]' <<<"$OUT" || true)" 0
+# Issue #136: the guard stops the block's whole process group, so the
+# child is gone when verify.sh returns and its late write never lands.
 TOTAL=$((TOTAL + 1))
-if [[ ! -e "$D/late.txt" ]]; then
-    echo "PASS: timed-out block leaves no descendant running"
+if [[ -s "$WORKDIR/hang.pid" ]] && ! kill -0 "$(cat "$WORKDIR/hang.pid")" 2>/dev/null && [[ ! -e "$D/late.txt" ]]; then
+    echo "PASS: a block stopped by the guard leaves no descendant running"
     PASS=$((PASS + 1))
 else
-    echo "FAIL: timed-out block's child kept running and wrote late.txt"
+    echo "FAIL: the stopped block's child kept running (or never started)"
     FAIL=$((FAIL + 1))
 fi
 # No load source at all: the plain detail.
-OUT="$(GATES_SPEC_LOADAVG_FILE="$WORKDIR/no-loadavg" PATH="$LOADSTUB:$PATH" gate_out "$D")"
-expect_contains "no load source: still a timeout" "$OUT" "timeout after 1s"
+OUT="$(GATES_TEST=1 GATES_TEST_GUARD_S=1 GATES_SPEC_LOADAVG_FILE="$WORKDIR/no-loadavg" PATH="$LOADSTUB:$PATH" gate_out "$D")"
+expect_contains "no load source: still inconclusive" "$OUT" "INCONCLUSIVE (no result after 1s (wall)):"
 expect "no load source: the detail names no load" "$(grep -c 'at load' <<<"$OUT")" 0
+HJ="$(GATES_TEST=1 GATES_TEST_GUARD_S=1 gate_json "$D")"
+expect "--json: inconclusive is counted apart, the gate's status says so" \
+    "$(jq -c '[.failed, .warnings, .inconclusive, (.gates[] | select(.name == "spec") | .status)]' <<<"$HJ")" \
+    '[0,0,1,"inconclusive"]'
+expect "attestation: exit 3, the gate, the feature and the block are inconclusive" \
+    "$(jq -c '.attestation | [.exit, (.gates[] | select(.name == "spec") | .result), .spec.inconclusive, .spec.failed,
+        (.spec.results[0] | .outcome, .blocks_inconclusive, .blocks_failed, .blocks_passed, (.blocks[0] | .result, .reason))]' <<<"$HJ")" \
+    '[3,"inconclusive",1,0,"enforced-inconclusive",1,0,0,"inconclusive","no result after 1s (wall)"]'
+HTL="$WORKDIR/hang-tl.tsv"
+GATES_TEST=1 GATES_TEST_GUARD_S=1 GATES_TIMELINE="$HTL" gate "$D" >/dev/null
+expect "timeline: the block and the gate are inconclusive" \
+    "$(cut -f1,5,6 "$HTL" | grep -c -e "^accept 300-hang T001#1	inconclusive	no result after 1s (wall)\$" \
+        -e "^spec	inconclusive	no result within the hang guard\$" || true)" 2
+# The agent boundary: the Stop hook lets the agent stop (exit 0) and warns,
+# naming the criterion, on stderr and as the hook's systemMessage.
+SH_ERR="$WORKDIR/stop-hook.err"
+SH_RC=0
+SH_OUT="$(echo '{}' | GATES_TEST=1 GATES_TEST_GUARD_S=1 CLAUDE_PROJECT_DIR="$D" env -u GATES_SPEC_EXEC \
+    "$REPO_ROOT/extension/runtime/hooks/claude/verify-quality.sh" 2>"$SH_ERR")" || SH_RC=$?
+expect "Stop hook: an inconclusive run does not refuse the stop" "$SH_RC" 0
+expect_contains "Stop hook: the warning names the criterion" "$(jq -r '.systemMessage' <<<"$SH_OUT" 2>/dev/null)" \
+    'gates: warning: INCONCLUSIVE at the agent boundary, not passed and not failed: spec -- 300-hang: "T001 Waits for something that never comes"'
+expect_contains "Stop hook: stderr carries the report and the warning" "$(cat "$SH_ERR")" \
+    "gates: boundary=agent failed=0 warnings=0 inconclusive=1"
+expect "Stop hook: it does not call the run a failure or a setup error" \
+    "$(grep -c -e 'Quality gate failed' -e 'could not run' "$SH_ERR" || true)" 0
+# A failure next to it wins: the run fails, and both are named.
+mkfeature "$D" 300-mixed Complete <<EOF
+- [x] T001 Fails
+
+  \`\`\`accept
+  exit 5
+  \`\`\`
+- [x] T002 Hangs
+
+  \`\`\`accept
+  read -r x <"$HANG"
+  \`\`\`
+EOF
+OUT="$(GATES_TEST=1 GATES_TEST_GUARD_S=5 gate_out "$D")"
+expect_contains "a failed block next to an inconclusive one fails the run" "$OUT" "EXIT=2"
+expect "the failed feature is enforced-fail, the other enforced-inconclusive" \
+    "$(tail -n 1 "$D/.specify/gates/attestations.jsonl" | jq -c '[.spec.results[] | [.feature, .outcome]]')" \
+    '[["300-hang","enforced-inconclusive"],["300-mixed","enforced-fail"]]'
+expect_contains "the failed gate's detail names the inconclusive blocks too" "$OUT" \
+    '"T002 Hangs": inconclusive: no result after 5s (wall)'
+rm -rf "$D/specs/300-mixed"
+# At spec.severity warning an inconclusive block warns, as a failure does.
+printf '%s' '{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error" } }, "spec": { "timeout_s": 1, "severity": "warning" } }' \
+    >"$D/.specify/gates/policy.json"
+OUT="$(GATES_TEST=1 GATES_TEST_GUARD_S=1 gate_out "$D")"
+expect_contains "spec.severity warning: an inconclusive block warns" "$OUT" "  [warn] spec -- 300-hang:"
+expect_contains "spec.severity warning: the run is green" "$OUT" "EXIT=0"
+# A process that ignores SIGXCPU is not stopped by the CPU limit on macOS
+# (on Linux the hard limit kills it later): the guard stops it.
+D="$WORKDIR/xcpu"
+project "$D" "$BUDGET1"
+mkfeature "$D" 300-ignores Complete <<'EOF'
+- [x] T001 Ignores the CPU limit signal
+
+  ```accept
+  trap '' XCPU
+  while :; do :; done
+  ```
+EOF
+OUT="$(GATES_TEST=1 GATES_TEST_GUARD_S=3 gate_out "$D")"
+expect_contains "a block that ignores SIGXCPU is stopped by the guard" "$OUT" "INCONCLUSIVE (no result after 3s (wall)"
+expect_contains "and the run is not green" "$OUT" "EXIT=3"
+# A CPU limit that cannot be set (a lower hard limit is in force) is said
+# once per run; the blocks run under the guard.
+D="$WORKDIR/nolimit"
+project "$D" '{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error" } }, "spec": { "timeout_s": 3600 } }'
+mkfeature "$D" 300-two Complete <<'EOF'
+- [x] T001 First
+
+  ```accept
+  true
+  ```
+- [x] T002 Second
+
+  ```accept
+  true
+  ```
+EOF
+OUT="$(ulimit -St 600 && ulimit -Ht 600 && gate_out "$D")"
+expect_contains "a CPU limit that cannot be set: the blocks still run" "$OUT" "EXIT=0"
+expect "a CPU limit that cannot be set is said once" \
+    "$(grep -c 'gates: notice: the CPU time limit (ulimit -t 3600) could not be set here, so commands run under the hang guard only' <<<"$OUT" || true)" 1
+expect "a CPU limit that can be set is not mentioned" "$(gate_out "$D" | grep -c 'gates: notice' || true)" 0
 # The fallbacks, read directly: macOS sysctl braces, uptime in two styles.
 # shellcheck disable=SC2016  # expanded by the inner bash
 load_avg() { # [env...] -> gates_spec_load_avg output, or "none"
@@ -842,8 +1014,9 @@ late_child_done() { # <pidfile>: wait until the child it names has exited
         n=$((n + 1))
     done
 }
-# A process still holding the block's lease at the block's time limit is
-# left running (#294): a short limit, far below the children's 30 s.
+# A process still holding the block's lease at the hang guard is left
+# running (#294): the blocks below that use SHORT run under a short guard
+# (the test override), far below the children's 30 s.
 SHORT='{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error" } }, "spec": { "timeout_s": 3 } }'
 
 # Issue #294: a child the block killed without waiting passes, however
@@ -859,6 +1032,7 @@ OUT="$(isoblock lateexit '  bash -c '"'"'trap "i=0; while [ \$i -lt 1000000 ]; d
   rm -f ready.err')"
 expect_contains "a child on its way out does not fail its block (#294)" "$OUT" "EXIT=0"
 
+export GATES_TEST=1 GATES_TEST_GUARD_S=3
 OUT="$(isoblock child "  /bin/sh $LATE $WORKDIR/iso-child.pid touch late.txt &" "$SHORT")"
 expect_contains "block leaving a child running blocks the run" "$OUT" "EXIT=2"
 expect_contains "leftover child is named" "$OUT" "left a process running"
@@ -882,6 +1056,7 @@ if [[ -r /proc/self/environ ]]; then
         "left a detached process running (stopped)"
 fi
 
+unset GATES_TEST GATES_TEST_GUARD_S
 for late_pid in child setm setsid nodespawn; do
     late_child_done "$WORKDIR/iso-$late_pid.pid"
 done
@@ -1585,14 +1760,14 @@ DUR="$(cv_last "$D11" '[.spec.results[0].blocks[].duration_s]')"
 expect "timings: a quick block takes 0 to 1s, a sleep 2 block 2 to 3s (got $DUR)" \
     "$(jq -r '.[0] >= 0 and .[0] <= 1 and .[1] >= 2 and .[1] <= 3' <<<"$DUR")" true
 D12="$WORKDIR/block-results"
-project "$D12" '{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error" } }, "spec": { "severity": "error", "timeout_s": 2 } }'
-fx_spec_feature "$D12" 900-demo T001 'echo BLOCK-OUTPUT-1; exit 3' T002 'echo BLOCK-OUTPUT-2; sleep 30' \
+project "$D12" '{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error" } }, "spec": { "severity": "error", "timeout_s": 1 } }'
+fx_spec_feature "$D12" 900-demo T001 'echo BLOCK-OUTPUT-1; exit 3' T002 'echo BLOCK-OUTPUT-2; while :; do :; done' \
     T003 'echo BLOCK-OUTPUT-3 >written-by-block.txt'
 OUT="$(cv_run "$D12" git)"
 expect "results: the run fails" "${OUT##*EXIT=}" 2
-expect "results: failed, timed out and mutating blocks with fixed reasons" \
+expect "results: failed, over-budget and mutating blocks with fixed reasons" \
     "$(cv_last "$D12" '[.spec.results[0].blocks[] | [.task, .result, .reason]]')" \
-    '[["T001","fail","check failed"],["T002","timeout","timeout after 2s"],["T003","mutation","read-only check failed"]]'
+    '[["T001","fail","check failed"],["T002","timeout","used more than 1s of CPU time"],["T003","mutation","read-only check failed"]]'
 expect "results: no block output or detail in the block entries" \
     "$(cv_last "$D12" '.spec.results[0].blocks' | grep -c -e 'BLOCK-OUTPUT' -e 'exit 3' -e 'written-by-block' || true)" 0
 expect_contains "results: the report still shows the block's detail" "$OUT" 'FAILED (exit 3)'

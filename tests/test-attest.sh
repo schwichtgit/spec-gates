@@ -147,19 +147,18 @@ project "$DG" '{ "hooks": { "verify-quality": { "orchestrator": "none", "severit
     "gates": { "ok": { "command": "true" },
                "bad": { "command": "echo PG-OUTPUT-SECRET; exit 1" },
                "soft": { "command": "echo PG-OUTPUT-SECRET; exit 1", "severity": "warning" },
-               "slow": { "command": "echo PG-OUTPUT-SECRET; sleep 30", "timeout_s": 2 } } } } }'
+               "slow": { "command": "echo PG-OUTPUT-SECRET; while :; do :; done", "timeout_s": 1 } } } } }'
 PGJ="$(gate_json "$DG")"
 expect "one attestation entry per project gate, in key order" \
     "$(jq -c '[.attestation.gates[].name]' <<<"$PGJ")" '["ok","bad","soft","slow","spec","parity"]'
 expect "each carries result, reason, duration_s and null tool fields" \
     "$(jq -c '[.attestation.gates[] | select(.name != "spec" and .name != "parity")
-        | [.result, (if .name == "slow" then (.reason | startswith("timeout after ")) else .reason end),
+        | [.result, (if .name == "slow" then (.reason | startswith("used more than ")) else .reason end),
            ((.duration_s | type) == "number"),
            .bin, .version, .pinned, .candidates, .checked]]' <<<"$PGJ")" \
     '[["pass","",true,null,null,null,null,null],["fail","check failed",true,null,null,null,null,null],["warn","check failed (warning)",true,null,null,null,null,null],["fail",true,true,null,null,null,null,null]]'
-expect "a timed-out gate's reason is the time limit" \
-    "$(jq -r '.attestation.gates[] | select(.name == "slow") | .reason
-        | test("^timeout after 2s( at load [0-9.]+)?$")' <<<"$PGJ")" true
+expect "the reason of a gate over its CPU budget is the budget" \
+    "$(jq -r '.attestation.gates[] | select(.name == "slow") | .reason' <<<"$PGJ")" "used more than 1s of CPU time"
 expect "no command output in the record" \
     "$(jq -c '.attestation' <<<"$PGJ" | grep -c 'PG-OUTPUT-SECRET' || true)" 0
 expect "the log record matches the embedded one" \
@@ -716,17 +715,30 @@ def valid($s; $root):
 valid($schema[0]; $schema[0])'
 # shellcheck source=lib/fixture.sh disable=SC1091
 source "$REPO_ROOT/tests/lib/fixture.sh"
+# A block ended by SIGXCPU as the kernel's CPU limit ends it (T004, by its
+# own signal, so no CPU second has to pass before the guard) and one the
+# hang guard stops (T006, a read on a FIFO nobody writes, under the
+# test-only guard override: 5 s, so the other blocks give their own
+# results first on a loaded machine).
+ATT_HANG="$WORKDIR/att-hang.fifo"
+mkfifo "$ATT_HANG"
 DB="$(fx_gates_project '{"hooks":{"verify-quality":{"orchestrator":"none","severity":"error"}},"spec":{"severity":"error","timeout_s":1,"cover":{"script":"scripts/cover.sh","at":["git"]}}}')"
 fx_spec_feature "$DB" 900-demo T001 'false' T002 '# verifies: FR-2
-true' T003 'false' T004 'sleep 30' T005 'touch made-by-block.txt'
+true' T003 'false' T004 'kill -XCPU $$' T005 'touch made-by-block.txt' T006 "read -r x <'$ATT_HANG'"
 mkdir -p "$DB/scripts"
 # shellcheck disable=SC2016  # expanded by the covering script
 printf '#!/bin/sh\n[ "$2" = T001 ] && { echo "proven elsewhere"; exit 0; }\nexit 1\n' >"$DB/scripts/cover.sh"
 chmod +x "$DB/scripts/cover.sh"
-CLAUDE_PROJECT_DIR="$DB" env -u GATES_SPEC_EXEC bash "$DB/.specify/gates/verify.sh" --boundary git >/dev/null 2>&1 || true
+GATES_TEST=1 GATES_TEST_GUARD_S=5 CLAUDE_PROJECT_DIR="$DB" env -u GATES_SPEC_EXEC bash "$DB/.specify/gates/verify.sh" --boundary git >/dev/null 2>&1 || true
 REC="$(tail -n 1 "$DB/.specify/gates/attestations.jsonl")"
 expect "the record holds one entry per result kind" \
-    "$(jq -c '[.spec.results[0].blocks[].result]' <<<"$REC")" '["covered","pass","fail","timeout","mutation"]'
+    "$(jq -c '[.spec.results[0].blocks[].result]' <<<"$REC")" '["covered","pass","fail","timeout","mutation","inconclusive"]'
+expect "the record counts the inconclusive block apart from the failed ones" \
+    "$(jq -c '[.spec.failed, .spec.inconclusive, .spec.results[0].blocks_failed, .spec.results[0].blocks_inconclusive]' <<<"$REC")" '[3,1,3,1]'
+# A record of a run where nothing failed but a gate has no result.
+expect "an inconclusive gate, feature outcome and exit 3 validate" \
+    "$(jq '.exit = 3 | .gates[0].result = "inconclusive" | .spec.results[0].outcome = "enforced-inconclusive"' <<<"$REC" \
+        | jq --slurpfile schema "$SCHEMA" "$SCHEMA_VALID")" true
 expect "the record validates against the schema" \
     "$(jq --slurpfile schema "$SCHEMA" "$SCHEMA_VALID" <<<"$REC")" true
 expect "block entries carry only fields the schema names" \

@@ -36,6 +36,11 @@
         "executed": { "type": "integer", "minimum": 0 },
         "passed": { "type": "integer", "minimum": 0 },
         "failed": { "type": "integer", "minimum": 0 },
+        "inconclusive": {
+          "description": "Blocks the hang guard stopped: executed, neither passed nor failed. Written only when there is one.",
+          "type": "integer",
+          "minimum": 1
+        },
         "results": {
           "type": "array",
           "items": { "$ref": "#/$defs/featureConformance" }
@@ -101,6 +106,7 @@
           "enum": [
             "enforced-pass",
             "enforced-fail",
+            "enforced-inconclusive",
             "informational",
             "no-criteria"
           ]
@@ -109,6 +115,11 @@
           "description": "Feature 007: blocks a covering script vouched for at this boundary; not run, so not in blocks_executed.",
           "type": "integer",
           "minimum": 0
+        },
+        "blocks_inconclusive": {
+          "description": "Blocks of this feature the hang guard stopped: in blocks_executed, in neither blocks_passed nor blocks_failed. Written only when there is one.",
+          "type": "integer",
+          "minimum": 1
         },
         "blocks": {
           "description": "Feature 007: one entry per evaluated accept block, in parse order. Empty when the feature's blocks did not run.",
@@ -143,7 +154,15 @@
           "type": ["string", "null"]
         },
         "result": {
-          "enum": ["pass", "fail", "timeout", "mutation", "covered"]
+          "description": "timeout: over the CPU time budget (spec.timeout_s), a failure. inconclusive: no result at the wall-clock hang guard; neither passed nor failed.",
+          "enum": [
+            "pass",
+            "fail",
+            "timeout",
+            "mutation",
+            "covered",
+            "inconclusive"
+          ]
         },
         "reason": {
           "description": "A fixed runtime string (empty on pass), or the covering script's sanitized line for covered. Never block output.",
@@ -170,7 +189,10 @@
         "pinned": { "type": ["string", "null"] },
         "candidates": { "type": ["integer", "null"], "minimum": 0 },
         "checked": { "type": ["integer", "null"], "minimum": 0 },
-        "result": { "enum": ["pass", "fail", "warn", "skipped", "planned"] },
+        "result": {
+          "description": "inconclusive: a project gate, or an accept block of the spec gate, had no result at the wall-clock hang guard; not failed and never passed.",
+          "enum": ["pass", "fail", "warn", "skipped", "planned", "inconclusive"]
+        },
         "reason": { "type": "string" },
         "duration_s": { "type": "integer", "minimum": 0 },
         "declared_skip": {
