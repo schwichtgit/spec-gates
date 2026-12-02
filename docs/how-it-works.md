@@ -50,9 +50,18 @@ spec-gates uses four of them:
 - `PreToolUse(Bash)` → `validate-bash.sh`: refuses destructive commands
   (`rm` of root, home or a path outside the temp directories, read from
   the command without its data: quoted heredoc bodies not fed to a shell,
-  literal commit messages and `gh` bodies, redirect targets; force push
+  literal commit messages and `gh` bodies, redirect targets; a relative
+  target counts as the path it resolves to, see "Relative `rm` targets";
+  force push
   with `-f`, `--force`, `--force-with-lease`, `--mirror` or a `+ref`
-  refspec, hard reset, `chmod 777`, piping a download into a shell,
+  refspec, read as push arguments and not from the value of `-o` or
+  `--push-option` or from a literal commit message, so a merge request
+  description or a commit message that says `git push --force` forces
+  nothing; an abbreviated long option counts as the option git takes it
+  for (`--mir` is `--mirror`, `--rep` is `--repo`), and one that is
+  ambiguous or unknown asks; a git command that is the first word of a
+  `bash -c`, `sh -c` or `eval` string is read like the bare command; hard
+  reset, `chmod 777`, piping a download into a shell,
   discarding the whole working tree with `git checkout`, `git restore` or
   `git rm` of `.`, `:/` or other pathspec magic in any option order,
   `git checkout -f`, `git switch -f` or `--discard-changes`,
@@ -90,7 +99,11 @@ spec-gates uses four of them:
   checked: gh's `--body-file <path>`, and for glab, which has no
   description-file flag, `--description "$(cat <path>)"` or
   `--description "$(<path)"` with a literal path. A file it cannot read
-  is refused.
+  is refused. The hook reads the file before the command runs, so it must
+  already exist: one written earlier on the same command line
+  (`... > body.md && glab mr create ... "$(cat body.md)"`) is not there
+  yet. A relative path is resolved from the hook's working directory, not
+  from a `cd` in the command; the refusal names that directory.
 - `PostToolUse(Write|Edit)` → `post-edit.sh`: formats the touched file per
   policy.
 - `Stop` → `format-changed.sh` + `verify-quality.sh`: a stop while
@@ -135,7 +148,10 @@ permission mode. The hooks ask:
 - when a Bash command names a secret file the file hook refuses
   (`cat .env`). A read that only names a sensitive directory, such as
   `ls ~/.ssh/`, runs; a command that reads every file under one
-  (`grep -r`, `rg`, `tar`, `zip`, `scp`, `xargs`) asks;
+  (`grep -r`, `rg`, `tar`, `zip`, `scp`, `xargs`) asks. A key path that
+  is only the identity of an `ssh`, `scp` or `sftp` command or the client
+  certificate or key of a `curl` command does not ask (see "Key files
+  without a prompt");
 - when it bypasses the git hooks (`--no-verify`, `git commit -n`, a
   `core.hooksPath` setting, or a hook manager's skip variable such as
   `HUSKY=0`, `LEFTHOOK=0` or `SKIP=`), or sets a variable that changes
@@ -157,7 +173,70 @@ internal error, an undecodable, missing or repeated field, or a
 `policy.json` cannot say what it protects either, so with jq the
 Write/Edit hook asks before every edit and the Bash hook before every
 command that appears to change a file. Doctor keeps failing until jq is
-installed.
+installed. The hooks read their input from standard input itself, whether
+Claude Code passes it on a pipe or on a UNIX socket; an input that cannot
+be read asks in the file, command and PR hooks, and the two format hooks
+report it and exit 1 without formatting.
+
+**Relative `rm` targets.** An absolute, `~/` or `$HOME/` target of `rm`
+outside the temp directories (`/tmp`, `/private/tmp`, `/var/folders`,
+`$TMPDIR`) is refused. A relative target is resolved first: from the
+session's working directory (the hook input `cwd`), through each `cd` or
+`pushd` before it in the same command, with `..` applied. The result is
+refused when it lies outside the project root, the repository the
+session's working directory is in (a worktree elsewhere) and the temp
+directories. So `cd /var && rm -rf data` and `rm -rf ../../data` are
+refused like `rm -rf /var/data`, while `cd src && rm -rf build` runs.
+After `cd <dir>;` without `&&` both directories count, since the `cd`
+may have failed. A `cd` the hook cannot follow (`cd "$D"`, `cd -`,
+`popd`, a quoted name with a space) makes a later relative target ask.
+The limits: paths are resolved as text, so a symlink is not followed; a
+target that starts with a variable (`rm -rf "$D/x"`) is not resolved;
+and `rm` is read as the command word, behind a wrapper such as `sudo`,
+after `find -exec` or `xargs`, and at the start of an `sh -c` or `eval`
+string. Scratch work belongs under `mktemp -d`, where deleting is
+allowed.
+
+**Key files without a prompt.** A command that names a key file
+(`*.pem`, `*.key`, `id_rsa*` and the rest of the forbidden-name list)
+asks, because the hook cannot tell a use of the file from a read that
+puts it in the transcript. One use it can tell: the program authenticates
+with the file and prints none of it. So a key path does not ask when it
+is only
+
+- the value of `-i` or of `-o IdentityFile=<path>` (also
+  `-oIdentityFile=<path>`) of `ssh`, `scp` or `sftp`, before the
+  destination: `ssh -i ~/.ssh/build.pem dev@example.com 'docker ps'`,
+  `scp -i k.pem out.tar dev@example.com:/tmp/`;
+- the value of `--cert`, `--key` or `-E` of `curl`:
+  `curl --cert client.pem --key client.key https://example.com/`.
+
+Every other word of the command is still checked, so
+`ssh -i k.pem host cat k.pem`, `scp -i k.pem k.pem host:`, `cat k.pem`
+and `curl -d @k.pem` ask. The exemption holds only for the simple form
+the hook can follow word by word. It keeps asking when the program is
+not the command word (`sudo ssh`, `env ... ssh`, `xargs ssh`,
+`rsync -e "ssh -i k.pem"`, `GIT_SSH_COMMAND="ssh -i k.pem"`), when the
+command also runs a shell, `eval` or `xargs` (an unquoted `bash` in the
+remote command counts), holds a command substitution, a heredoc or a
+comment, puts a variable or an option it does not know before the key
+(`ssh $OPTS -i k.pem`, `scp -S <program>`), names the key with a
+variable, a glob or a brace (`-i $HOME/.ssh/k.pem`, `-i *.pem`; `~/` is
+fine), or gives the key another way (`-o "IdentityFile k.pem"`,
+`curl --cert=...`, `curl --cacert ca.crt`, anything after curl's `--`).
+Docker commands are judged as before: `docker run -v ./app.key:/run/app.key`
+asks. Without `lib/secrets.sh` the hook asks about every command.
+
+Three setups name no key on the command line and so never ask:
+
+- an ssh host alias: put `IdentityFile ~/.ssh/build.pem` under a
+  `Host build-box` entry in `~/.ssh/config` and run `ssh build-box ...`,
+  `scp out.tar build-box:/tmp/`;
+- a compose file: declare the bind mount of a key or licence file in
+  `compose.yaml` (`volumes: ["./keys/app.key:/run/app.key:ro"]`) and run
+  `docker compose up -d`, instead of `docker run -v <key>:<path>`;
+- fixtures that are not secrets: name them `*.example`, `*.sample` or
+  `*.template` (`server.key.example`), which every boundary allows.
 
 **The Bash checks are heuristics.** `validate-bash.sh` reads the command
 text, not what the shell will run. It recognises the common spellings

@@ -8,6 +8,92 @@ never touches `.specify/gates/policy.json`. New policy keys take the
 defaults stated here until you set them. Releases before 0.3.3 are
 described in their [GitHub release notes](https://github.com/schwichtgit/spec-gates/releases).
 
+## [Unreleased]
+
+### Upgrading
+
+- The agent hook judges an `rm` by the path it deletes, however it is
+  spelled. A relative target is resolved against the session's working
+  directory and each `cd` before it in the command, so an `rm` outside
+  the project, the repository the session is in and the temp
+  directories is refused: `cd /var && rm -rf data` and
+  `rm -rf ../../data` like `rm -rf /var/data`. `rm -rf ~/dir` and
+  `rm -rf $HOME/dir`, which passed before, are refused too. An `rm`
+  after a `cd` the hook cannot follow (`cd "$D" && rm -rf build`) asks.
+  Put scratch work under `mktemp -d`, where deleting is allowed (#350).
+
+### Fixed
+
+- **The agent hooks read their input when it arrives over a UNIX socket**
+  (#348, found downstream). Five hooks read it with `cat /dev/stdin`, which
+  fails on Linux ("No such device or address") when Claude Code passes
+  the input on a socket, as seen on WSL2: `validate-bash` and
+  `protect-files` asked on every call, `validate-pr` ended in a
+  non-blocking error, so an unchecked PR command ran, and
+  `format-changed` hid the failure behind an empty input. They now read
+  with plain `cat`. An input that cannot be read asks in the three
+  PreToolUse hooks; `post-edit` and `format-changed` report it and exit 1
+  without formatting.
+- **A push option whose text says `--force` is not a force push** (#349,
+  found downstream). `validate-bash` refused
+  `git push -o merge_request.description="... --force ..."` as a force
+  push, and read `-f`, `+ref` and `:ref` inside a `-o` or `--push-option`
+  value the same way; an attached `-o<value>` with an `f` in it was
+  refused too. The value is now left out of the force-push and
+  branch-deletion rules where the hook can follow the command's quoting.
+  `--force`, `-f` and `+ref` beside a push option are refused as before.
+- **A key path passed to ssh, scp, sftp or curl as the identity no
+  longer asks** (#342). `validate-bash` asked for every command that
+  named a key file, so `ssh -i <key>.pem host ...` needed an approval
+  each time. A key path that is only the value of `-i` or
+  `-o IdentityFile=` of `ssh`, `scp` or `sftp`, or of `--cert`, `--key`
+  or `-E` of `curl`, is now left out of the question. Every other word
+  is still checked (`ssh -i k.pem host cat k.pem` asks), and so is any
+  form the hook cannot follow word by word. Docker commands are judged
+  as before. `docs/how-it-works.md` ("Key files without a prompt") lists
+  the limits and three setups that name no key at all.
+- **A recursive delete through `cd` and a relative path is refused like
+  the absolute one** (#350, found downstream). `validate-bash` refused
+  `rm -rf /var/data` but let `cd /var && rm -rf data` and
+  `rm -rf ../../data` through, and did not refuse `rm -rf ~/dir` or
+  `rm -rf $HOME/dir` either. A relative `rm` target is now resolved
+  against the session's working directory and each `cd` before it in the
+  command, and refused outside the project, the repository the session
+  is in and the temp directories; `~/` and `$HOME/` targets are refused
+  like absolute ones. `cd src && rm -rf build` inside the project runs
+  as before. A relative target after a `cd` the hook cannot follow
+  (`cd "$D"`) now asks. `docs/how-it-works.md` ("Relative `rm` targets")
+  states the limits.
+- **The PR hook says why it cannot read a body file** (#354,
+  found downstream). `validate-pr` reads `--body-file <path>` and
+  `--description "$(cat <path>)"` before the command runs, so a file
+  written earlier on the same command line, or a relative path meant
+  from a `cd` in the command, was refused with only "cannot read". The
+  refusal now says that the file must exist before the command runs and
+  names the directory a relative path is resolved from.
+- **A commit message that names a force push is not one** (#353,
+  found downstream). `git commit -m "... git push --force ..."` was refused as
+  a force push. The force-push rules now read the command without
+  literal commit messages and `gh` bodies, as the protected-path rules
+  already do. A push beside the message, and the text of a `bash -c`
+  string, still count.
+- **A force push inside a shell string is refused** (#351, found in
+  review).
+  `bash -c "git push --force"` passed: the pattern wanted a space after
+  `--force`, and a git command that is the first word of a `bash -c`,
+  `sh -c` or `eval` string, or quoted itself (`"git" push -f`), was not
+  read at all, so `+ref`, `--mirror`, `--force-with-lease`,
+  `git checkout .`, `git restore .` and `git stash clear` passed there
+  too. They are now refused like the bare command, and a remote branch
+  deletion in a shell string asks.
+- **Abbreviated `git push` options are read as git reads them** (#352,
+  found in review). git accepts a unique prefix of a long option, so
+  `git push --mir origin` mirrored, `git push --del origin x` deleted a
+  branch and `git push --rep -o +main` forced `main` without the hook
+  noticing. A prefix is now resolved to its option (`--mirror`,
+  `--delete`, `--repo`, `--push-option`, `--force-with-lease`, ...); a
+  `git push` long option that is ambiguous or unknown asks.
+
 ## 0.6.1 — 2026-11-05
 
 ### Upgrading

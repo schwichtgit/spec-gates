@@ -30,7 +30,12 @@ refuse() {
     exit 2
 }
 
-INPUT=$(cat /dev/stdin)
+# Plain cat reads fd 0 itself. `cat /dev/stdin` opens a path, which fails
+# on Linux (ENXIO) when the input arrives over a UNIX socket.
+# An input this hook cannot read may be a PR command it cannot judge: ask,
+# as validate-bash does, instead of ending in a non-blocking error.
+INPUT=$(cat) \
+    || ask "validate-pr.sh cannot read the hook input, so it cannot tell whether this is a pull request command; run /speckit.gates.doctor"
 
 # Not a PR command (a cheap raw-text test that needs no tooling): allow.
 if ! grep -qE "$PR_RE" <<<"$INPUT"; then
@@ -559,8 +564,22 @@ if [[ -n "$BODY_FILE" ]]; then
                 "  variables it inherits (exported before the agent started), not a shell" \
                 "  variable set in an earlier command. Pass the path literally.")
         fi
+        # The file is read here, before the command runs, and a relative
+        # path from this hook's directory: say both, as a write earlier
+        # on the same command line and a `cd` in it are the usual causes.
+        REL_HINT=()
+        case "$BODY_FILE" in
+            /* | '~'* | '$'*) ;;
+            *)
+                REL_HINT=("  A relative path is resolved from the directory this hook runs in ($PWD)," \
+                    "  not from a cd in the command: pass an absolute path.")
+                ;;
+        esac
         refuse "ERROR: cannot read $BF_FLAG (resolved: $RESOLVED)." \
             ${UNSET_HINT[@]+"${UNSET_HINT[@]}"} \
+            "  The file must exist before this command runs: the hook reads it first, so a" \
+            "  file written earlier on the same command line (... > file && $TOOL ...) is not there yet." \
+            ${REL_HINT[@]+"${REL_HINT[@]}"} \
             "  Write the file in a separate step first and pass a readable path, or use $BF_ALT."
     fi
     # Both forms given: check both, whichever the tool ends up using.
