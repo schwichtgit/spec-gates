@@ -513,7 +513,13 @@ Spec Kit change is never hidden in a gates one.
 
 **Branches still on 0.3.x, and rolling back.** The git hook stubs in
 `.git/hooks` are shared by every branch and worktree of the clone, and
-each runs the checked-out branch's projected hook. The `pre-merge-commit`
+each runs the checked-out branch's projected hook. So `project.sh` run
+in one worktree installs the new stubs for every worktree of the
+repository, the main checkout included (with no hook manager; a manager
+keeps its own entries). The stub stays compatible with older runtimes:
+it only dispatches to the hook the checked-out branch projected, and a
+worktree still on an earlier release keeps running that release's
+hooks. The `pre-merge-commit`
 stub step 5 adds runs a 0.3.x branch's `pre-commit` hook for merge
 commits, and does nothing on a branch with no gates runtime. Rolling back
 to 0.3.x (reinstalling that release and restoring `.specify/gates` from

@@ -287,6 +287,11 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   Spec Kit CLI 1.4.4 and later exit non-zero when no integration is
   installed.
 
+- **README "Upgrade" says that `project.sh` in one worktree updates the
+  hook stubs of every worktree** (found downstream). The stubs live in
+  the common git directory. The stub stays compatible with older
+  runtimes: it runs the hook the checked-out branch projected.
+
 ## 0.6.1 — 2026-11-05
 
 ### Upgrading
