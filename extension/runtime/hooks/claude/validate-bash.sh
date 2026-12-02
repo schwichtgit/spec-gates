@@ -72,7 +72,9 @@ sed() { LC_ALL=C command sed "$@"; }
 tr() { LC_ALL=C command tr "$@"; }
 grep() { LC_ALL=C command grep "$@"; }
 
-INPUT=$(cat /dev/stdin)
+# Plain cat reads fd 0 itself. `cat /dev/stdin` opens a path, which fails
+# on Linux (ENXIO) when the input arrives over a UNIX socket.
+INPUT=$(cat)
 DEGRADED=""
 if command -v jq >/dev/null 2>&1 && printf '%s' "$INPUT" | jq -e . >/dev/null 2>&1; then
     COMMAND=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty')

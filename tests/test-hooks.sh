@@ -361,6 +361,57 @@ printf 'gates_policy_section_list() {\n' >"$PB/.specify/gates/lib/policy.sh"
 askcheck "unloadable policy library asks" '{"tool_input":{"file_path":"src/a.ts"}}' protect-files.sh CLAUDE_PROJECT_DIR="$PB"
 
 echo ""
+echo "=== hook input over a UNIX socket, and an input that cannot be read ==="
+# Claude Code may hand a hook its input on a UNIX socket. On Linux
+# `cat /dev/stdin` then fails (ENXIO: the path cannot be opened), while a
+# plain `cat` reads fd 0. macOS opens /dev/stdin as a copy of fd 0, so
+# these cases tell the two apart only on Linux; they run everywhere.
+# sock.py <hook> <json>: run the hook with <json> on a socketpair as stdin.
+cat >"$WORKDIR/sock.py" <<'PY'
+import socket, subprocess, sys
+a, b = socket.socketpair()
+b.sendall(sys.argv[2].encode())
+b.shutdown(socket.SHUT_WR)
+r = subprocess.run([sys.argv[1]], stdin=a, capture_output=True, text=True)
+sys.stdout.write(r.stdout)
+sys.stderr.write(r.stderr)
+sys.exit(r.returncode)
+PY
+if python3 -c 'import socket, subprocess' >/dev/null 2>&1; then
+    # shellcheck disable=SC2329  # both run through check
+    sock() { CLAUDE_PROJECT_DIR="${3:-$RT}" python3 "$WORKDIR/sock.py" "$HOOKS/$1" "$2"; }
+    # shellcheck disable=SC2329
+    sock_quiet() { # <hook> <json> [<project>]: exit 0 and no output at all
+        local out
+        out="$(sock "$@" 2>&1)" && [[ -z "$out" ]]
+    }
+    check "socket: validate-bash refuses rm -rf /" 2 sock validate-bash.sh '{"tool_input":{"command":"rm -rf /"}}'
+    check "socket: validate-bash allows ls without asking" 0 sock_quiet validate-bash.sh '{"tool_input":{"command":"ls -la"}}'
+    check "socket: protect-files refuses .env" 2 sock protect-files.sh '{"tool_input":{"file_path":".env"}}'
+    check "socket: validate-pr refuses a non-conventional title" 2 sock validate-pr.sh '{"tool_input":{"command":"gh pr create --title \"add stuff\" --body \"y\""}}'
+    for h in post-edit.sh format-changed.sh; do
+        check "socket: $h reads its input without an error" 0 sock_quiet "$h" '{"stop_hook_active":true,"tool_input":{"file_path":""}}' "$WORKDIR/none"
+    done
+else
+    echo "SKIP: socket input cases (python3 with socket and subprocess not found)"
+fi
+# A read that fails (stdin is a directory) is never taken for an empty
+# input: the PreToolUse hooks ask, the format hooks say so and exit 1.
+# shellcheck disable=SC2329  # run through check
+unread() { # <hook> <exit> <text>: the hook's exit code and output, stdin unreadable
+    local out rc=0
+    out="$("$HOOKS/$1" 2>&1 </)" || rc=$?
+    [[ "$rc" -eq "$2" ]] && grep -qF -- "$3" <<<"$out"
+}
+for h in validate-bash.sh protect-files.sh validate-pr.sh; do
+    check "unreadable input: $h asks" 0 unread "$h" 0 '"permissionDecision":"ask"'
+done
+check "unreadable input: validate-pr names the cause" 0 unread validate-pr.sh 0 'validate-pr.sh cannot read the hook input'
+for h in post-edit format-changed; do
+    check "unreadable input: $h.sh reports it and exits 1" 0 unread "$h.sh" 1 "gates: $h: cannot read the hook input"
+done
+
+echo ""
 echo "=== post-edit.sh ==="
 check "valid path exit 0" 0 bash -c "echo '{\"tool_input\":{\"file_path\":\"test.xyz\"}}' | '$HOOKS/post-edit.sh'"
 check "empty path exit 0" 0 bash -c "echo '{\"tool_input\":{\"file_path\":\"\"}}' | '$HOOKS/post-edit.sh'"

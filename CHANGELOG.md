@@ -8,6 +8,21 @@ never touches `.specify/gates/policy.json`. New policy keys take the
 defaults stated here until you set them. Releases before 0.3.3 are
 described in their [GitHub release notes](https://github.com/schwichtgit/spec-gates/releases).
 
+## [Unreleased]
+
+### Fixed
+
+- **The agent hooks read their input when it arrives over a UNIX socket**
+  (found downstream). Five hooks read it with `cat /dev/stdin`, which
+  fails on Linux ("No such device or address") when Claude Code passes
+  the input on a socket, as seen on WSL2: `validate-bash` and
+  `protect-files` asked on every call, `validate-pr` ended in a
+  non-blocking error, so an unchecked PR command ran, and
+  `format-changed` hid the failure behind an empty input. They now read
+  with plain `cat`. An input that cannot be read asks in the three
+  PreToolUse hooks; `post-edit` and `format-changed` report it and exit 1
+  without formatting.
+
 ## 0.6.1 — 2026-11-05
 
 ### Upgrading

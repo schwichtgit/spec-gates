@@ -30,7 +30,12 @@ refuse() {
     exit 2
 }
 
-INPUT=$(cat /dev/stdin)
+# Plain cat reads fd 0 itself. `cat /dev/stdin` opens a path, which fails
+# on Linux (ENXIO) when the input arrives over a UNIX socket.
+# An input this hook cannot read may be a PR command it cannot judge: ask,
+# as validate-bash does, instead of ending in a non-blocking error.
+INPUT=$(cat) \
+    || ask "validate-pr.sh cannot read the hook input, so it cannot tell whether this is a pull request command; run /speckit.gates.doctor"
 
 # Not a PR command (a cheap raw-text test that needs no tooling): allow.
 if ! grep -qE "$PR_RE" <<<"$INPUT"; then

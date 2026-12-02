@@ -157,7 +157,10 @@ internal error, an undecodable, missing or repeated field, or a
 `policy.json` cannot say what it protects either, so with jq the
 Write/Edit hook asks before every edit and the Bash hook before every
 command that appears to change a file. Doctor keeps failing until jq is
-installed.
+installed. The hooks read their input from standard input itself, whether
+Claude Code passes it on a pipe or on a UNIX socket; an input that cannot
+be read asks in the file, command and PR hooks, and the two format hooks
+report it and exit 1 without formatting.
 
 **The Bash checks are heuristics.** `validate-bash.sh` reads the command
 text, not what the shell will run. It recognises the common spellings
