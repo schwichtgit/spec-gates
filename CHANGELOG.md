@@ -20,12 +20,12 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   `rm -rf ../../data` like `rm -rf /var/data`. `rm -rf ~/dir` and
   `rm -rf $HOME/dir`, which passed before, are refused too. An `rm`
   after a `cd` the hook cannot follow (`cd "$D" && rm -rf build`) asks.
-  Put scratch work under `mktemp -d`, where deleting is allowed.
+  Put scratch work under `mktemp -d`, where deleting is allowed (#350).
 
 ### Fixed
 
 - **The agent hooks read their input when it arrives over a UNIX socket**
-  (found downstream). Five hooks read it with `cat /dev/stdin`, which
+  (#348, found downstream). Five hooks read it with `cat /dev/stdin`, which
   fails on Linux ("No such device or address") when Claude Code passes
   the input on a socket, as seen on WSL2: `validate-bash` and
   `protect-files` asked on every call, `validate-pr` ended in a
@@ -34,8 +34,8 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   with plain `cat`. An input that cannot be read asks in the three
   PreToolUse hooks; `post-edit` and `format-changed` report it and exit 1
   without formatting.
-- **A push option whose text says `--force` is not a force push** (found
-  downstream). `validate-bash` refused
+- **A push option whose text says `--force` is not a force push** (#349,
+  found downstream). `validate-bash` refused
   `git push -o merge_request.description="... --force ..."` as a force
   push, and read `-f`, `+ref` and `:ref` inside a `-o` or `--push-option`
   value the same way; an attached `-o<value>` with an `f` in it was
@@ -53,7 +53,7 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   as before. `docs/how-it-works.md` ("Key files without a prompt") lists
   the limits and three setups that name no key at all.
 - **A recursive delete through `cd` and a relative path is refused like
-  the absolute one** (found downstream). `validate-bash` refused
+  the absolute one** (#350, found downstream). `validate-bash` refused
   `rm -rf /var/data` but let `cd /var && rm -rf data` and
   `rm -rf ../../data` through, and did not refuse `rm -rf ~/dir` or
   `rm -rf $HOME/dir` either. A relative `rm` target is now resolved
@@ -64,20 +64,21 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   as before. A relative target after a `cd` the hook cannot follow
   (`cd "$D"`) now asks. `docs/how-it-works.md` ("Relative `rm` targets")
   states the limits.
-- **The PR hook says why it cannot read a body file** (found
-  downstream). `validate-pr` reads `--body-file <path>` and
+- **The PR hook says why it cannot read a body file** (#354,
+  found downstream). `validate-pr` reads `--body-file <path>` and
   `--description "$(cat <path>)"` before the command runs, so a file
   written earlier on the same command line, or a relative path meant
   from a `cd` in the command, was refused with only "cannot read". The
   refusal now says that the file must exist before the command runs and
   names the directory a relative path is resolved from.
-- **A commit message that names a force push is not one** (found
-  downstream). `git commit -m "... git push --force ..."` was refused as
+- **A commit message that names a force push is not one** (#353,
+  found downstream). `git commit -m "... git push --force ..."` was refused as
   a force push. The force-push rules now read the command without
   literal commit messages and `gh` bodies, as the protected-path rules
   already do. A push beside the message, and the text of a `bash -c`
   string, still count.
-- **A force push inside a shell string is refused** (found in review).
+- **A force push inside a shell string is refused** (#351, found in
+  review).
   `bash -c "git push --force"` passed: the pattern wanted a space after
   `--force`, and a git command that is the first word of a `bash -c`,
   `sh -c` or `eval` string, or quoted itself (`"git" push -f`), was not
@@ -85,10 +86,10 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   `git checkout .`, `git restore .` and `git stash clear` passed there
   too. They are now refused like the bare command, and a remote branch
   deletion in a shell string asks.
-- **Abbreviated `git push` options are read as git reads them** (found
-  in review). git accepts a unique prefix of a long option, so
+- **Abbreviated `git push` options are read as git reads them** (#352,
+  found in review). git accepts a unique prefix of a long option, so
   `git push --mir origin` mirrored, `git push --del origin x` deleted a
-  branch and `git push --rep x -o +main` forced a ref without the hook
+  branch and `git push --rep -o +main` forced `main` without the hook
   noticing. A prefix is now resolved to its option (`--mirror`,
   `--delete`, `--repo`, `--push-option`, `--force-with-lease`, ...); a
   `git push` long option that is ambiguous or unknown asks.
