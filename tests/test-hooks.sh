@@ -2846,6 +2846,40 @@ for c in 'rm -rf build' 'rm -rf ../../../../../../../../../../../../var/data'; d
     check "a relative rm from another repository's work tree (exit $want): $c" "$want" bash -c "CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh' <'$WORKDIR/rp-wt.json'"
 done
 
+echo ""
+echo "=== validate-pr: an unreadable body file says when and where it is read ==="
+# The hook reads the file before the command runs, and a relative path
+# from its own working directory: the refusal says both.
+# shellcheck disable=SC2329  # run through check
+bf_msg() { # <command> <text>...: the refusal (exit 2), run from $WORKDIR, holds each text
+    local c="$1" out rc=0 t
+    shift
+    out="$(cd "$WORKDIR" && jq -nc --arg c "$c" '{tool_input:{command:$c}}' | CLAUDE_PROJECT_DIR="$RT" "$HOOKS/validate-pr.sh" 2>&1)" || rc=$?
+    [[ "$rc" -eq 2 ]] || return 1
+    for t in "$@"; do
+        grep -qF -- "$t" <<<"$out" || return 1
+    done
+}
+# shellcheck disable=SC2329
+bf_no_rel() { bf_msg "$1" 'The file must exist before' && ! bf_msg "$1" 'A relative path'; }
+if [[ "$PR_OK" -eq 0 ]]; then
+    # shellcheck disable=SC2016  # literal command text under test
+    check "a description written on the same line: the file must exist first" 0 bf_msg \
+        "sed s/a/b/ in.md > $WORKDIR/bf-late.md && glab mr create --title 'fix: x' --description \"\$(cat $WORKDIR/bf-late.md)\"" \
+        "cannot read --description \"\$(cat $WORKDIR/bf-late.md)\"" 'The file must exist before this command runs' \
+        'written earlier on the same command line'
+    # shellcheck disable=SC2016
+    check "a relative description file names the directory it is resolved from" 0 bf_msg \
+        'cd docs && glab mr create --title "fix: x" --description "$(cat bf-rel.md)"' \
+        "(resolved: $WORKDIR/bf-rel.md)" "A relative path is resolved from the directory this hook runs in ($WORKDIR)" \
+        'not from a cd in the command'
+    check "a relative --body-file names the directory too" 0 bf_msg \
+        'gh pr create --title "fix: x" --body-file bf-rel.md' \
+        'The file must exist before this command runs' "this hook runs in ($WORKDIR)"
+    check "an absolute path gets no relative-path hint" 0 bf_no_rel \
+        "gh pr create --title 'fix: x' --body-file $WORKDIR/bf-none.md"
+fi
+
 # ===========================================================================
 # The covering script (feature 007, spec.cover.script) is protected like the
 # policy at every boundary, whatever protected_files.extra says: the agent

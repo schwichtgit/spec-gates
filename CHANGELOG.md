@@ -52,6 +52,13 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   as before. A relative target after a `cd` the hook cannot follow
   (`cd "$D"`) now asks. `docs/how-it-works.md` ("Relative `rm` targets")
   states the limits.
+- **The PR hook says why it cannot read a body file** (found
+  downstream). `validate-pr` reads `--body-file <path>` and
+  `--description "$(cat <path>)"` before the command runs, so a file
+  written earlier on the same command line, or a relative path meant
+  from a `cd` in the command, was refused with only "cannot read". The
+  refusal now says that the file must exist before the command runs and
+  names the directory a relative path is resolved from.
 
 ## 0.6.1 — 2026-11-05
 

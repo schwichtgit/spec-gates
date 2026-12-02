@@ -94,7 +94,11 @@ spec-gates uses four of them:
   checked: gh's `--body-file <path>`, and for glab, which has no
   description-file flag, `--description "$(cat <path>)"` or
   `--description "$(<path)"` with a literal path. A file it cannot read
-  is refused.
+  is refused. The hook reads the file before the command runs, so it must
+  already exist: one written earlier on the same command line
+  (`... > body.md && glab mr create ... "$(cat body.md)"`) is not there
+  yet. A relative path is resolved from the hook's working directory, not
+  from a `cd` in the command; the refusal names that directory.
 - `PostToolUse(Write|Edit)` → `post-edit.sh`: formats the touched file per
   policy.
 - `Stop` → `format-changed.sh` + `verify-quality.sh`: a stop while
