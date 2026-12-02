@@ -39,9 +39,10 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   are not affected. `GATES_SKIP=1` skips the quality gate and this check
   with it.
 - An accept block that writes a gitignored file is no longer refused at
-  the Stop hook; the first refusal is at commit (and in CI). The agent
-  run reports the paths as a `[warn] spec` line instead. For files
-  another process writes, add them to `spec.snapshot_exclude`.
+  the Stop hook; the first refusal is at commit, or in CI when a
+  `spec.cover` script vouches for the block at commit. The agent run
+  reports the paths as a `[warn] spec` line instead. For files another
+  process writes, add them to `spec.snapshot_exclude` (#362).
 
 ### Fixed
 
@@ -164,7 +165,7 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   ci boundary it now exits 1 and names the install step; at the agent
   boundary, by hand, and with nothing to check it still exits 0.
 - **A file that comes and goes inside an ignored directory no longer
-  fails an accept block under the directory's name** (found downstream).
+  fails an accept block under the directory's name** (#360, found downstream).
   A directory that is ignored as a whole is one entry of the read-only
   check, and a temporary file a memory plugin created and removed in a
   nested `.claude/` moved that directory's ctime: the block failed with
@@ -175,13 +176,13 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   file is named instead of its directory; a file created and removed
   again within the block is no longer reported.
 - **A memory plugin's temporary files no longer fail an accept block**
-  (found downstream). The built-in excludes of the read-only check
+  (#361, found downstream). The built-in excludes of the read-only check
   covered `.claude/mind.*` (#327) but not the temporary files the plugin
   writes through, `.claude/.mind.*` with a leading dot and a random
   suffix. `**/.claude/.mind.*` is now excluded too, at any depth; other
   files under `.claude/` stay checked.
 - **Ignored files changing during the Stop hook no longer fail an
-  unrelated criterion** (found downstream). A tool the session left
+  unrelated criterion** (#362, found downstream). A tool the session left
   running, writing its gitignored state while the agent-boundary `spec`
   gate ran, failed whichever accept block was running at that moment
   with `ignored files modified`, although the block's own output
