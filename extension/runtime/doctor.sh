@@ -139,6 +139,22 @@ tool_bin() { # <binname>
     fi
 }
 
+# The git hooks resolve their tools from the PATH of the shell that
+# commits, as this run does. A tool that resolves to another version than
+# the project pins (package-lock.json, mise, .tool-versions) fails the
+# parity gate at the next commit, or, for node, runs the linters on
+# another runtime than CI: say so here. Only an exact pin is compared.
+pin_note() { # <binname> <consequence>
+    declare -f gates_pin_version >/dev/null 2>&1 && declare -f gates_tool_version >/dev/null 2>&1 || return 0
+    local pin ver
+    pin="$(gates_pin_version "$1" "$PROJECT_ROOT")"
+    pin="${pin#v}"
+    [[ "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 0
+    ver="$(gates_tool_version "$1" "$PROJECT_ROOT" "$(tool_bin "$1")")"
+    [[ -n "$ver" && "$ver" != "$pin" ]] || return 0
+    echo "${REC}$1 resolves to $ver here, but the project pins $pin — the git hooks use this shell's PATH, so $2. Install the pinned version, or commit from a shell that has the pinned toolchain active (with mise: mise exec -- git commit)"
+}
+
 # Is a policy linter enabled? (declares include globs)
 policy_enables() { # <hook>
     declare -f gates_policy_list >/dev/null 2>&1 || return 1
@@ -371,6 +387,7 @@ else
             echo "${SKIP}$hook (not enabled in policy)"
         elif [[ -n "$(tool_bin "$bin")" ]]; then
             echo "${OK}$hook ($bin)"
+            pin_note "$bin" "the parity gate fails the next commit"
         else
             step=""
             declare -f _gates_install_step >/dev/null 2>&1 && step="$(_gates_install_step "$bin" "$PROJECT_ROOT")"
@@ -1051,6 +1068,7 @@ echo ""
 echo "Recommended (optional):"
 have node && echo "${OK}node (to install pinned linters via npm ci)" \
     || echo "${REC}node — install pinned prettier/markdownlint-cli2 for reproducible gates"
+have node && pin_note node "a commit runs the node linters on another node than CI"
 have shfmt && echo "${OK}shfmt (shell auto-format in post-edit)" \
     || echo "${REC}shfmt — enables shell auto-formatting"
 have task && echo "${OK}task (only needed for orchestrator: task)" \

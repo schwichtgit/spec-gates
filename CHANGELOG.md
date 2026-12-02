@@ -145,6 +145,14 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   `project.sh` says when the checkout has a `package.json` but no
   `node_modules` (`npm ci`) or a `uv.lock` but no `.venv` (`uv sync`).
   `doctor` names the step for a missing linter too.
+- **`doctor` reports a tool on PATH that differs from the project's pin**
+  (found downstream). The git hooks resolve their tools from the PATH of
+  the shell that commits, so a commit outside the pinned toolchain ran the
+  linters on a stale node. For node and for each linter the policy
+  enables, `doctor` prints a `[rec]` when the version it resolves differs
+  from an exact pin (`package-lock.json`, mise, `.tool-versions`). The
+  parity gate already fails a run on a linter that differs; node was
+  compared nowhere.
 
 ## 0.6.1 — 2026-11-05
 

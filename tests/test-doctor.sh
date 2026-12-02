@@ -1637,6 +1637,42 @@ has "the time limit and boundaries follow the policy" "$DCV" "  [ok]  cover scri
 project "$DCV" '{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error" } } }' no
 run_doctor "$DCV" >/dev/null
 lacks "no spec.cover, no cover line" "$DCV" "cover script"
+# A tool the hooks would resolve from PATH at another version than the
+# project pins is a [rec]: the parity gate reports it only once a commit
+# runs, and never for node.
+echo ""
+echo "=== a tool on PATH differs from the project's pin ==="
+if command -v node >/dev/null 2>&1; then
+    DPV="$WORKDIR/pin-path"
+    project "$DPV" '{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error" } } }' no
+    NODE_V="$(node --version | sed 's/^v//')"
+    printf 'node 0.0.1\n' >"$DPV/.tool-versions"
+    run_doctor "$DPV" >/dev/null
+    has "node on PATH differs from the pin: a [rec] names both versions" "$DPV" \
+        "  [rec] node resolves to $NODE_V here, but the project pins 0.0.1"
+    printf 'node %s\n' "$NODE_V" >"$DPV/.tool-versions"
+    run_doctor "$DPV" >/dev/null
+    lacks "node on PATH matches the pin: no [rec]" "$DPV" "node resolves to"
+    printf 'node lts\n' >"$DPV/.tool-versions"
+    run_doctor "$DPV" >/dev/null
+    lacks "a pin that is not an exact version is not compared" "$DPV" "node resolves to"
+else
+    echo "SKIP: node pin checks (no node on PATH)"
+fi
+if command -v shellcheck >/dev/null 2>&1; then
+    DPS="$WORKDIR/pin-path-linter"
+    project "$DPS" '{ "hooks": { "shellcheck": {"include":["**/*.sh"],"orchestrator":"none","severity":"error"} } }' no
+    printf 'shellcheck 0.0.1\n' >"$DPS/.tool-versions"
+    run_doctor "$DPS" >/dev/null
+    has "an enabled linter on PATH differs from the pin: a [rec]" "$DPS" \
+        "but the project pins 0.0.1 — the git hooks use this shell's PATH, so the parity gate fails the next commit"
+    rm -f "$DPS/.tool-versions"
+    run_doctor "$DPS" >/dev/null
+    lacks "no pin: no [rec]" "$DPS" "resolves to"
+else
+    echo "SKIP: linter pin check (no shellcheck on PATH)"
+fi
+
 echo ""
 [[ "$SKIPPED" -gt 0 ]] && echo "$SKIPPED healthy-fixture case(s) skipped: this host lacks tools doctor requires."
 echo "$PASS of $TOTAL tests passed."
