@@ -280,8 +280,11 @@ Three setups name no key on the command line and so never ask:
 **The Bash checks are heuristics.** `validate-bash.sh` reads the command
 text, not what the shell will run. It recognises the common spellings
 listed above, blocks where a match is certain and asks where it is not,
-but it cannot parse every shell form. The git hooks and the CI boundary
-(`pre-commit`, `commit-msg`, `pr-check.sh`) are the enforcement backstop.
+but it cannot parse every shell form. A parse step that fails (an awk
+error on an input it cannot read) asks, naming the step, instead of
+letting the checks behind it see nothing. The git hooks and the CI
+boundary (`pre-commit`, `commit-msg`, `pr-check.sh`) are the enforcement
+backstop.
 
 **The Stop hook does not fail closed.** When `verify.sh` cannot run (no
 jq, no git, no policy), `verify-quality.sh` lets the session end and says

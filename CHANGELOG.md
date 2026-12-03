@@ -34,6 +34,11 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   path it cannot resolve, and a `find` from the root narrowed only by
   `-type` or `-maxdepth` or by tests joined with an `-o` outside
   parentheses, ask. `find . -name '*.tmp' -delete` runs.
+- **A failed parse in validate-bash asks** (#388, found in review).
+  Where the hook parsed the command for a check through awk in a process
+  substitution or behind `|| true`, an awk error left the check with
+  nothing to read and the command ran (also in 0.7.0). Each such parse
+  step now asks when it fails, naming the step.
 
 ## 0.7.0 — 2026-12-03
 
