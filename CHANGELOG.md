@@ -8,6 +8,20 @@ never touches `.specify/gates/policy.json`. New policy keys take the
 defaults stated here until you set them. Releases before 0.3.3 are
 described in their [GitHub release notes](https://github.com/schwichtgit/spec-gates/releases).
 
+## [Unreleased]
+
+### Added
+
+- **Every pull request installs the package on Ubuntu as a consumer
+  does** (#394). A new CI job builds the zip as the release does,
+  installs it into a fresh project with the latest Spec Kit release
+  (`specify init`, `specify extension add`,
+  `specify integration upgrade`), runs `project.sh` with its canaries,
+  doctor and a commit through the git hooks, and feeds every agent hook its input over a
+  pipe and over a UNIX socket, the Linux and WSL2 case of #348. The
+  check is `tests/linux/e2e.sh`; `tests/linux/Containerfile` runs it
+  locally with podman or docker.
+
 ## 0.7.0 — 2026-12-03
 
 ### Upgrading

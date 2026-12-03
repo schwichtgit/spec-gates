@@ -1,0 +1,29 @@
+# Ubuntu 24.04 as a developer's machine (a plain user, as on WSL2) for
+# tests/linux/e2e.sh, the check CI runs as the linux-consumer job. From the
+# repository root, with podman or docker:
+#
+#   podman build -t gates-e2e -f tests/linux/Containerfile tests/linux
+#   podman run --rm -v "$PWD:/src:ro" gates-e2e
+# (docker takes the same arguments)
+#
+# The checkout is mounted read-only and only read; each run installs the
+# latest Spec Kit release, so the image needs no rebuild to follow it.
+FROM docker.io/library/ubuntu:24.04
+# The node major this repository's CI uses; uv as the CI job pins it.
+ARG NODE=26
+ARG UV=0.13.12
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -q \
+    && apt-get install -y -q git jq python3 pipx curl xz-utils ca-certificates zip unzip libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+# Node from nodejs.org: the latest release of that major.
+RUN set -eu; a=$(uname -m); case "$a" in aarch64) a=arm64 ;; x86_64) a=x64 ;; esac; \
+    v=$(curl -fsSL https://nodejs.org/dist/index.json | jq -r --arg m "v$NODE." '[.[] | select(.version | startswith($m))][0].version'); \
+    curl -fsSL -o /tmp/node.tar.xz "https://nodejs.org/dist/$v/node-$v-linux-$a.tar.xz"; \
+    tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1; rm /tmp/node.tar.xz; node --version
+RUN useradd -m -s /bin/bash dev
+USER dev
+ENV HOME=/home/dev PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin
+RUN pipx install "uv==${UV}" && uv --version
+WORKDIR /home/dev
+CMD ["bash", "/src/tests/linux/e2e.sh"]
