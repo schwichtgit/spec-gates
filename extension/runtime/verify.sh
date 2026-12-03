@@ -1001,7 +1001,16 @@ elif [[ "$SPEC_ENABLED" != "false" ]]; then
         SPEC_ENF_EXECUTED="$(jq -r \
             '[.[] | select(.outcome | startswith("enforced")) | .blocks_executed + (.blocks_covered // 0)] | add // 0' \
             <<<"$SPEC_RESULTS_JSON")"
-        if [[ "$SPEC_RESULT" == "pass" && "$SPEC_COVERED" -gt 0 ]]; then
+        if [[ "$SPEC_RESULT" == "pass" && -n "${SPEC_WARN:-}" ]]; then
+            # Ignored files changed while blocks ran at the agent boundary:
+            # reported, not failed. Covered blocks stay named (Principle III).
+            [[ "$SPEC_COVERED" -gt 0 ]] && SPEC_WARN="$SPEC_WARN; $SPEC_DETAIL"
+            record "spec" "warn" "$SPEC_WARN"
+            WARNINGS=$((WARNINGS + 1))
+            SPEC_TL_RESULT="warn"
+            att_gate "spec" "" "" "" "$SPEC_ENF_BLOCKS" "$SPEC_ENF_EXECUTED" \
+                "warn" "$SPEC_WARN" "$((spec_end - spec_start))"
+        elif [[ "$SPEC_RESULT" == "pass" && "$SPEC_COVERED" -gt 0 ]]; then
             # The summary names every covered block (Principle III).
             record "spec" "pass" "$SPEC_DETAIL"
             att_gate "spec" "" "" "" "$SPEC_ENF_BLOCKS" "$SPEC_ENF_EXECUTED" \

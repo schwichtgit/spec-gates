@@ -925,9 +925,199 @@ expect_contains "editor temporary files do not fail a block (#303)" "$OUT" "EXIT
 OUT="$(isoblock agentstate '  mkdir -p .claude
   touch .claude/mind.mv2 .claude/mind.mv2.lock .claude/mind.mv2.lock.lock .claude/mind.manifest.wal')"
 expect_contains "a memory plugin's state does not fail a block (#327)" "$OUT" "EXIT=0"
+# Its temporary files carry a leading dot and a random suffix.
+OUT="$(isoblock agenttemp '  mkdir -p .claude
+  touch .claude/.mind.mv2.Ab12Cd')"
+expect_contains "a memory plugin's temporary file does not fail a block" "$OUT" "EXIT=0"
+OUT="$(isoblock agentdot '  mkdir -p .claude
+  touch .claude/.mindful')"
+expect_contains "another dot file under .claude/ still fails" "$OUT" "EXIT=2"
 OUT="$(isoblock agentsettings '  mkdir -p .claude
   touch .claude/settings.json')"
 expect_contains "a block writing .claude/settings.json still fails (#327)" "$OUT" "EXIT=2"
+
+# A directory that is ignored as a whole is one ignored root, and an entry
+# that comes or goes inside it moves the directory's own ctime. The
+# directory is not named for that: the entries are, each under its own
+# name, so the excludes apply to them (found downstream: a memory plugin's
+# temporary file in a nested, ignored .claude/ failed the block as
+# "ignored files modified: skills/x/.claude").
+mindfix() { # <name>: an isofix fixture with an ignored skills/x/.claude/
+    local d="$WORKDIR/iso-$1"
+    isofix "$d"
+    printf 'skills/x/.claude/\n' >>"$d/.gitignore"
+    mkdir -p "$d/skills/x/.claude" "$d/cache/sub/deep"
+    : >"$d/skills/x/.claude/mind.mv2.lock"
+    : >"$d/skills/x/.claude/settings.local.json"
+    : >"$d/cache/sub/deep/f"
+    : >"$d/cache/sub/g"
+    git -C "$d" add -A
+    git -C "$d" -c user.email=b@test -c user.name=baseline commit -qm ignore --no-verify
+}
+mindblock() { # <name> <block-body>
+    local d="$WORKDIR/iso-$1"
+    mindfix "$1"
+    # shellcheck disable=SC2016  # literal backticks and a %s placeholder
+    printf -- '- [x] T001 Must leave the repository alone\n\n  ```accept\n%s\n  ```\n' "$2" \
+        | mkfeature "$d" 500-iso Complete
+    gate_out "$d"
+}
+OUT="$(mindblock mindchurn '  touch skills/x/.claude/mind.tmp
+  rm skills/x/.claude/mind.tmp')"
+expect_contains "an excluded entry that came and went in an ignored directory passes" "$OUT" "EXIT=0"
+OUT="$(mindblock mindkeep '  touch skills/x/.claude/mind.tmp')"
+expect_contains "an excluded entry created in an ignored directory passes" "$OUT" "EXIT=0"
+OUT="$(mindblock mindtemp '  touch skills/x/.claude/.mind.mv2.Ab12Cd')"
+expect_contains "the plugin's temporary file in an ignored directory passes" "$OUT" "EXIT=0"
+OUT="$(mindblock mindcreate '  touch skills/x/.claude/mind.tmp skills/x/.claude/settings.json')"
+expect_contains "a file created next to it is named, not the directory" "$OUT" \
+    "ignored files modified: skills/x/.claude/settings.json (changed"
+OUT="$(mindblock minddelete '  touch skills/x/.claude/mind.tmp
+  rm skills/x/.claude/mind.tmp skills/x/.claude/settings.local.json')"
+expect_contains "a file deleted next to it is named, not the directory" "$OUT" \
+    "ignored files modified: skills/x/.claude/settings.local.json (changed"
+OUT="$(mindblock igndelfile '  rm cache/data')"
+expect_contains "block deleting a file in an ignored directory blocks the run" "$OUT" \
+    "ignored files modified: cache/data (changed"
+OUT="$(mindblock igndeltree '  rm -rf cache/sub')"
+expect_contains "a deleted tree is named by its top" "$OUT" "ignored files modified: cache/sub (changed"
+OUT="$(mindblock ignmktree '  mkdir -p cache/new/deep')"
+expect_contains "a created tree is named by its top" "$OUT" "ignored files modified: cache/new (changed"
+OUT="$(mindblock ignrename '  mv cache/sub/g cache/sub/h')"
+expect_contains "a rename in an ignored directory blocks the run" "$OUT" "EXIT=2"
+expect_contains "the old name is named" "$OUT" "cache/sub/g"
+OUT="$(mindblock ignswap '  rm cache/data
+  mkdir cache/data')"
+expect_contains "a file replaced by a directory of its name is named" "$OUT" \
+    "ignored files modified: cache/data (changed"
+OUT="$(mindblock ignswapback '  rmdir cache/sub/deep 2>/dev/null || rm -rf cache/sub/deep
+  : >cache/sub/deep')"
+expect_contains "a directory replaced by a file of its name is named" "$OUT" \
+    "ignored files modified: cache/sub/deep (changed"
+OUT="$(mindblock ignchmod '  chmod 700 cache')"
+expect_contains "chmod of an ignored directory is named as the directory" "$OUT" \
+    "ignored files modified: cache (changed"
+OUT="$(mindblock ignbackdir '  rm cache/data
+  touch -t 200001010000 cache')"
+expect_contains "backdating the directory does not hide a deleted file" "$OUT" "cache/data"
+# A nested repository is left out with what is under it (#263); removing it
+# is still a change of the ignored directory around it.
+D="$WORKDIR/iso-nestedrm"
+mindfix nestedrm
+git init -q "$D/cache/inner"
+: >"$D/cache/inner/f"
+# shellcheck disable=SC2016  # literal backticks
+printf -- '- [x] T001 Must leave the repository alone\n\n  ```accept\n%s\n  ```\n' \
+    '  touch cache/inner/new; rm cache/inner/f' | mkfeature "$D" 500-iso Complete
+OUT="$(gate_out "$D")"
+expect_contains "entries coming and going inside a nested repo do not count (#263)" "$OUT" "EXIT=0"
+# shellcheck disable=SC2016  # literal backticks
+printf -- '- [x] T001 Must leave the repository alone\n\n  ```accept\n%s\n  ```\n' \
+    '  rm -rf cache/inner' | mkfeature "$D" 500-iso Complete
+OUT="$(gate_out "$D")"
+expect_contains "removing a nested repo is named" "$OUT" "ignored files modified: cache/inner (changed"
+
+# Ignored files and the boundary (found downstream): a tool of the session
+# that writes ignored state while the Stop hook runs made whichever
+# criterion was running fail. At the agent boundary a block whose only
+# changes are ignored files passes, and the run reports the paths once as
+# a warning; git, ci and a run without --boundary still fail the block,
+# and say what exempts another process's files.
+gate_at() { # <dir> <agent|git|ci|none> [flag...]: stdout+stderr, EXIT=<rc> last
+    local dir="$1" b="$2" rc=0 out bflag=()
+    shift 2
+    [[ "$b" == none ]] || bflag=(--boundary "$b")
+    out="$(CLAUDE_PROJECT_DIR="$dir" env -u GATES_SPEC_EXEC \
+        bash "$dir/.specify/gates/verify.sh" ${bflag[@]+"${bflag[@]}"} "$@" 2>&1)" || rc=$?
+    printf '%s\nEXIT=%d\n' "$out" "$rc"
+}
+ignfeature() { # <name> <tasks.md body>: fixture dir on stdout
+    local d="$WORKDIR/iso-$1"
+    isofix "$d"
+    printf '%s\n' "$2" | mkfeature "$d" 500-iso Complete
+    printf '%s\n' "$d"
+}
+# shellcheck disable=SC2016  # literal backticks
+IGN_ONE='- [x] T001 Must leave the repository alone
+
+  ```accept
+  echo new >>cache/data
+  ```'
+# shellcheck disable=SC2016  # literal backticks
+IGN_TWO="$IGN_ONE"'
+- [x] T002 Must leave it alone too
+
+  ```accept
+  echo new >>cache/data
+  echo new >>run.log
+  ```'
+D="$(ignfeature ignagent "$IGN_TWO")"
+OUT="$(gate_at "$D" agent)"
+expect_contains "agent: blocks writing only ignored files pass" "$OUT" "EXIT=0"
+expect_contains "agent: the run reports the paths as a warning, each once" "$OUT" \
+    "[warn] spec -- ignored files changed while accept blocks ran: cache/data run.log (not a failure at the agent boundary"
+expect_contains "agent: the warning names spec.snapshot_exclude" "$OUT" \
+    "spec.snapshot_exclude exempts files another process writes"
+expect_contains "agent: the warning is counted" "$OUT" "failed=0 warnings=1"
+expect "agent: no criterion is reported as failed" "$(grep -c 'FAILED' <<<"$OUT" || true)" 0
+D="$(ignfeature ignagentjson "$IGN_ONE")"
+JSON_OUT="$(CLAUDE_PROJECT_DIR="$D" env -u GATES_SPEC_EXEC \
+    bash "$D/.specify/gates/verify.sh" --boundary agent --json 2>/dev/null || true)"
+expect "agent --json: spec is a warning naming the path" \
+    "$(jq -r '.gates[] | select(.name == "spec") | "\(.status) \(.detail | test("changed while accept blocks ran: cache/data "))"' <<<"$JSON_OUT")" \
+    "warn true"
+expect "agent --json: the block passed, with the fixed reason" \
+    "$(jq -r '.attestation.spec.results[0].blocks[0] | "\(.result) \(.reason)"' <<<"$JSON_OUT")" \
+    "pass ignored files changed"
+expect "agent --json: the attested spec gate is a warning" \
+    "$(jq -r '.attestation.gates[] | select(.name == "spec") | .result' <<<"$JSON_OUT")" "warn"
+for b in git ci none; do
+    D="$(ignfeature "ign$b" "$IGN_ONE")"
+    OUT="$(gate_at "$D" "$b")"
+    expect_contains "$b: a block writing an ignored file still fails" "$OUT" "EXIT=2"
+    expect_contains "$b: the failure says who may have written it and what exempts it" "$OUT" \
+        'ignored files modified: cache/data (changed while the block ran: the block or another process wrote them; a spec.snapshot_exclude entry such as "cache/data" exempts files another process writes)'
+    expect "$b: no run-level warning" "$(grep -c 'changed while accept blocks ran' <<<"$OUT" || true)" 0
+done
+# shellcheck disable=SC2016  # literal backticks
+D="$(ignfeature ignagenttree '- [x] T001 Must leave the repository alone
+
+  ```accept
+  echo x >>.gitignore
+  ```')"
+OUT="$(gate_at "$D" agent)"
+expect_contains "agent: a tracked change still fails" "$OUT" "EXIT=2"
+expect_contains "agent: the tracked change is named" "$OUT" "working tree modified: .gitignore"
+# shellcheck disable=SC2016  # literal backticks
+D="$(ignfeature ignagentnew '- [x] T001 Must leave the repository alone
+
+  ```accept
+  echo x >untracked.txt
+  ```')"
+OUT="$(gate_at "$D" agent)"
+expect_contains "agent: an untracked file still fails" "$OUT" "working tree modified: untracked.txt"
+# shellcheck disable=SC2016  # literal backticks
+D="$(ignfeature ignagentboth '- [x] T001 Must leave the repository alone
+
+  ```accept
+  echo new >>cache/data
+  echo x >>.gitignore
+  ```')"
+OUT="$(gate_at "$D" agent)"
+expect_contains "agent: an ignored write plus a tracked change fails" "$OUT" "EXIT=2"
+expect_contains "agent: both changes are named in the failure" "$OUT" \
+    'working tree modified: .gitignore; ignored files modified: cache/data (changed while the block ran'
+# shellcheck disable=SC2016  # literal backticks
+D="$(ignfeature ignagentfail "$IGN_ONE"'
+- [x] T002 Must fail
+
+  ```accept
+  false
+  ```')"
+OUT="$(gate_at "$D" agent)"
+expect_contains "agent: another block failing still fails the run" "$OUT" "EXIT=2"
+expect_contains "agent: the failing run carries the warning too" "$OUT" \
+    "exit 1; ignored files changed while accept blocks ran: cache/data (not a failure"
 
 # Issue #302: a pipe reader that exits early fails the block under
 # pipefail with the writer's 141; the failure names SIGPIPE. The writer

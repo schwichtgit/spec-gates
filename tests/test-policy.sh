@@ -1173,6 +1173,11 @@ yes|secrets/k.json|**/secrets/*.json
 yes|.env|**/.env
 no|README.txt|**/*.md
 no|claude/mind.mv2|**/.claude/mind.*
+yes|.claude/.mind.mv2.Ab12Cd|**/.claude/.mind.*
+yes|x/.claude/.mind.mv2.Ab12Cd|**/.claude/.mind.*
+no|.claude/.mind.mv2.Ab12Cd|**/.claude/mind.*
+no|.claude/.minder|**/.claude/.mind.*
+no|.claude/.settings.json|**/.claude/.mind.*
 no|xsecrets/k.json|**/secrets/*.json
 EOF
 

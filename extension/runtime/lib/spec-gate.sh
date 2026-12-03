@@ -291,8 +291,8 @@ gates_spec_parse() { # <tasks-md> <outdir>
 # files, Emacs lock and auto-save files. Being gitignored does not exempt
 # them, since ignored files are checked too. Agent tooling writes its own
 # state in the background the same way (#327): a Claude Code memory plugin
-# keeps .claude/mind.* (its store, locks and write-ahead log). Only those
-# files: what an agent edits under .claude/ on purpose (settings, skills,
+# keeps .claude/mind.* (its store, locks and write-ahead log) and writes
+# through temporary files named .claude/.mind.*. Only those files: what an agent edits under .claude/ on purpose (settings, skills,
 # commands) stays checked.
 GATES_SPEC_SNAPSHOT_BUILTIN_EXCLUDE=".specify/gates/attestations.jsonl
 .specify/gates/.attestations.jsonl.*
@@ -304,7 +304,8 @@ GATES_SPEC_SNAPSHOT_BUILTIN_EXCLUDE=".specify/gates/attestations.jsonl
 **/.#*
 **/#*#
 **/4913
-**/.claude/mind.*"
+**/.claude/mind.*
+**/.claude/.mind.*"
 
 # A directory below the root with its own .git (file or directory) is a
 # nested repository or worktree, such as an agent's worktree under
@@ -409,7 +410,8 @@ gates_spec_wt_branches() { # <admin-dir> <name> <keep>
 #         or a directory that is ignored as a whole. Content changes under
 #         a root are found by ctime against a marker instead of hashing,
 #         which would cost a full read of node_modules per block (see
-#         gates_spec_ignored_writes).
+#         gates_spec_ignored_writes). The names under the roots go to
+#         <state-file>.ent (gates_spec_ignored_list).
 # Returns nonzero when git cannot produce the snapshot.
 gates_spec_snapshot() { # <root> <state-file>
     local root="$1" state="$2" scratch="$2.tmp" list="$2.list"
@@ -549,6 +551,44 @@ gates_spec_snapshot() { # <root> <state-file>
     } >"$list.out" || return 1
     sort -u "$list.out" >"$state" || return 1
     rm -f "$scratch" "$list" "$list.out"
+    gates_spec_ignored_list "$root" "$state"
+}
+
+# The ignored roots of <state> that exist, NUL-separated, for xargs -0.
+gates_spec_ignored_roots() { # <root> <state>
+    local root="$1" kind val path
+    while IFS=$'\t' read -r kind val path; do
+        [[ "$kind" == ign ]] || continue
+        [[ -e "$root/$path" || -L "$root/$path" ]] || continue
+        printf './%s\0' "$path"
+    done <"$2"
+}
+
+# Every name under the ignored roots of <state>, sorted, one per line in
+# <state>.ent (a newline in a name becomes "?"), a directory with a
+# trailing slash. Names and that one bit of type, no stat and no hash.
+# Comparing two listings tells which entries a block created or deleted
+# inside a directory that is ignored as a whole, or replaced by a directory
+# of the same name: the directory's own ctime only says that some entry
+# came or went (gates_spec_ignored_writes). A .git is listed and not
+# descended into; its parent is a nested repository.
+gates_spec_ignored_list() { # <root> <state>
+    local root="$1" state="$2"
+    gates_spec_ignored_roots "$root" "$state" >"$state.roots" || return 1
+    : >"$state.ent" || return 1
+    if [[ -s "$state.roots" ]]; then
+        # shellcheck disable=SC2016  # expanded by the inner sh
+        # find prints a directory twice; the pair becomes one "name/" line.
+        (cd "$root" && xargs -0 sh -c \
+            'find "$@" -print0 -type d -print0 -name .git -prune' sh \
+            <"$state.roots" 2>/dev/null || true) |
+            LC_ALL=C tr '\n\0' '?\n' | LC_ALL=C sort |
+            awk 'NR > 1 && $0 == prev { dir = 1; next }
+                NR > 1 { print prev (dir ? "/" : "") }
+                { prev = $0; dir = 0 }
+                END { if (NR > 0) print prev (dir ? "/" : "") }' >"$state.ent" || return 1
+    fi
+    rm -f "$state.roots"
 }
 
 # Create <marker> and wait until the clock has visibly moved past it on the
@@ -572,26 +612,31 @@ gates_spec_mark() { # <marker>
     return 0
 }
 
-# Ignored paths written since <marker>: every file or directory under the
-# ignored roots of <state> whose ctime is newer. ctime moves on any write,
-# chmod, create, delete or rename inside a directory, and unprivileged code
-# cannot set it back (touch -t sets mtime only).
-gates_spec_ignored_writes() { # <root> <state> <marker>
-    local root="$1" state="$2" marker="$3" kind val path
-    while IFS=$'\t' read -r kind val path; do
-        [[ "$kind" == ign ]] || continue
-        [[ -e "$root/$path" || -L "$root/$path" ]] || continue
-        printf './%s\0' "$path"
-    done <"$state" >"$state.roots"
+# Ignored paths written since <marker>: every file under the ignored roots
+# of <state> whose ctime is newer. ctime moves on any write, chmod or
+# rename, and unprivileged code cannot set it back (touch -t sets mtime
+# only).
+# A directory's ctime also moves when an entry in it is created, deleted or
+# renamed, and that says nothing about which entry: a memory plugin's lock
+# file that came and went inside an ignored .claude/ would fail the block
+# under the directory's name, which no exclude for the file matches. So
+# entries that came or went are taken from the two listings instead
+# (<before>.ent and <state>.ent, gates_spec_ignored_list), each under its
+# own name and subject to the excludes; of a tree that was created or
+# deleted, only the top is named. A directory is still named itself when
+# its ctime moved and its mtime did not: a chmod or chown of the directory.
+gates_spec_ignored_writes() { # <root> <state> <marker> <before>
+    local root="$1" state="$2" marker="$3" before="$4" path
+    gates_spec_ignored_roots "$root" "$state" >"$state.roots"
+    local nested=() found=() n
     if [[ -s "$state.roots" ]]; then
         # The same walk also prints each .git below a root (and does not
         # descend into it): its parent is a nested repository, left out
         # with everything under it (gates_spec_nested_repo).
         # shellcheck disable=SC2016  # expanded by the inner sh
         (cd "$root" && xargs -0 sh -c \
-            'find "$@" \( -name .git -prune -print0 \) -o \( -cnewer "$0" -print0 \)' "$marker" \
+            'find "$@" \( -name .git -prune -print0 \) -o \( -cnewer "$0" \( \( -type d -newer "$0" \) -o -print0 \) \)' "$marker" \
             <"$state.roots") >"$state.found" 2>/dev/null || true
-        local nested=() found=() n
         while IFS= read -r -d '' path; do
             path="${path#./}"
             if [[ "${path##*/}" == .git ]]; then
@@ -612,14 +657,55 @@ gates_spec_ignored_writes() { # <root> <state> <marker>
             done
         fi
     fi
+    # Names in one listing only, or listed as a file in one and as a
+    # directory in the other. Those below a nested repository of either
+    # listing are left out first (the repository itself stays in: removing
+    # or creating one counts), then the excluded ones, then everything
+    # below a name that is itself reported.
+    if [[ ! -f "$before.ent" || ! -f "$state.ent" ]]; then
+        printf 'ign\t%s\n' "(listing unavailable)"
+    else
+        LC_ALL=C sort "$before.ent" "$state.ent" | LC_ALL=C uniq -u |
+            sed 's|/$||' | LC_ALL=C sort -u >"$state.found"
+        if [[ -s "$state.found" ]]; then
+            awk '
+                FILENAME != diff {
+                    sub(/\/$/, "")
+                    if ($0 ~ /\/\.git$/) nest[substr($0, 1, length($0) - 5)] = 1
+                    next
+                }
+                {
+                    p = $0
+                    while (match(p, /\/[^\/]*$/)) {
+                        p = substr(p, 1, RSTART - 1)
+                        if (p in nest) next
+                    }
+                    print
+                }' diff="$state.found" "$before.ent" "$state.ent" "$state.found" |
+                while IFS= read -r path; do
+                    path="${path#./}"
+                    gates_spec_excluded "$path" && continue
+                    printf '%s\n' "$path"
+                done | LC_ALL=C sort |
+                awk '
+                    {
+                        p = $0
+                        seen[p] = 1
+                        if (match(p, /\/[^\/]*$/) && (substr(p, 1, RSTART - 1) in seen)) next
+                        printf "ign\t%s\n", p
+                    }'
+        fi
+    fi
     rm -f "$state.roots" "$state.found"
 }
 
 # One detail string from sorted "kind<TAB>name" change lines, at most ten
-# names per kind.
+# names per kind. An ignored file may be another process's write, which the
+# gate cannot tell from the block's own, so that kind says what exempts it.
 gates_spec_change_detail() { # <changes-file>
     awk -F'\t' '
         { n[$1]++; if (n[$1] <= 10) l[$1] = l[$1] (l[$1] == "" ? "" : " ") $2 }
+        n[$1] == 1 { first[$1] = $2 }
         END {
             nk = split("tree ign idx cfg hook info ref wt", order, " ")
             label["tree"] = "working tree modified"
@@ -636,6 +722,7 @@ gates_spec_change_detail() { # <changes-file>
                 if (!(k in n)) continue
                 s = label[k] ": " l[k]
                 if (n[k] > 10) s = s " (+" (n[k] - 10) " more)"
+                if (k == "ign") s = s " (changed while the block ran: the block or another process wrote them; a spec.snapshot_exclude entry such as \"" first[k] "\" exempts files another process writes)"
                 out = out (out == "" ? "" : "; ") s
             }
             printf "%s", out
@@ -957,11 +1044,25 @@ gates_spec_run_block() { # <cmdfile> <timeout-s> <root> <outfile>
             $1 == "oth" { next }
             $1 == "ref" && ($2 in skip) { next }
             { print }' "$before" "$after" "$outfile.diff"
-        gates_spec_ignored_writes "$root" "$after" "$mark"
+        gates_spec_ignored_writes "$root" "$after" "$mark" "$before"
     } | sort -u >"$outfile.changes"
     rm -f "$mark" "$outfile.diff"
     SPEC_SNAP_PREV="$after"
+    SPEC_BLOCK_IGNORED=""
     if [[ -s "$outfile.changes" ]]; then
+        # At the agent boundary a block whose only changes are ignored
+        # files passes: a long-running tool of the session (a build cache,
+        # an infrastructure tool's state file) writes such files while the
+        # Stop hook runs, and the criterion that happened to be running
+        # would take the blame. The paths are collected for one warning per
+        # run (gates_spec_gate); git and ci still fail the block.
+        if [[ "${GATES_BOUNDARY:-none}" == "agent" ]] &&
+            ! grep -qv $'^ign\t' "$outfile.changes"; then
+            SPEC_BLOCK_IGNORED=1
+            SPEC_IGNORED_CHANGED="${SPEC_IGNORED_CHANGED:+$SPEC_IGNORED_CHANGED
+}$(cut -f2 "$outfile.changes")"
+            return 0
+        fi
         SPEC_BLOCK_DETAIL="$(gates_spec_change_detail "$outfile.changes")"
         return 3
     fi
@@ -1049,6 +1150,9 @@ gates_spec_block_entry() { # <task> <ordinal> <verifies> <result> <reason> <decl
 #   SPEC_FEATURES SPEC_PARSED SPEC_EXECUTED SPEC_PASSED SPEC_FAILED  counts
 #   SPEC_COVERED  blocks covered (feature 007), not run, so not executed;
 #   SPEC_COVERED_NAMES "<feature> <task-id>#<n>, ..." of those blocks
+#   SPEC_WARN     at the agent boundary, the ignored files that changed
+#                 while blocks ran, as one line; empty otherwise. Not a
+#                 failure there; on a failing run SPEC_DETAIL carries it too
 #   SPEC_RESULTS_JSON  FeatureConformance array (data-model.md)
 # In text mode (json=0) informational lines print directly: per-criterion
 # results for --accept runs, and one summary line counting the features
@@ -1066,6 +1170,8 @@ gates_spec_gate() { # <root> <accept-arg> <json 0|1>
     SPEC_RESULTS_JSON="[]"
     SPEC_COVERED=0
     SPEC_COVERED_NAMES=""
+    SPEC_WARN=""
+    SPEC_IGNORED_CHANGED=""
     local timeout
     timeout="$(gates_policy_section_get spec timeout_s)"
     [[ -z "$timeout" ]] && timeout=30
@@ -1212,6 +1318,8 @@ $(gates_policy_section_list spec snapshot_exclude)"
                     3) bres="mutation"; breason="read-only check failed" ;;
                     *) bres="fail"; breason="check failed" ;;
                 esac
+                [[ "$brc" -eq 0 && -n "${SPEC_BLOCK_IGNORED:-}" ]] &&
+                    breason="ignored files changed"
                 if [[ -n "$cnote" ]]; then
                     breason="$cnote${breason:+; $breason}"
                     SPEC_BLOCK_DETAIL="$cnote${SPEC_BLOCK_DETAIL:+; $SPEC_BLOCK_DETAIL}"
@@ -1306,9 +1414,19 @@ $(gates_policy_section_list spec snapshot_exclude)"
     # before.
     local covered_detail=""
     [[ "$SPEC_COVERED" -gt 0 ]] && covered_detail="$SPEC_COVERED covered at $cover_b: $SPEC_COVERED_NAMES"
+    # Ignored files that changed while blocks ran at the agent boundary:
+    # one line for the run, each path once, whichever blocks saw it.
+    if [[ -n "$SPEC_IGNORED_CHANGED" ]]; then
+        SPEC_WARN="$(LC_ALL=C sort -u <<<"$SPEC_IGNORED_CHANGED" | awk '
+            { n++; if (n <= 10) l = l (l == "" ? "" : " ") $0 }
+            END {
+                if (n > 10) l = l " (+" (n - 10) " more)"
+                printf "ignored files changed while accept blocks ran: %s (not a failure at the agent boundary; git and ci refuse it. The block or another process wrote them; spec.snapshot_exclude exempts files another process writes)", l
+            }')"
+    fi
     if [[ -n "$failures" ]]; then
         SPEC_RESULT="fail"
-        SPEC_DETAIL="$failures${covered_detail:+; $covered_detail}"
+        SPEC_DETAIL="$failures${covered_detail:+; $covered_detail}${SPEC_WARN:+; $SPEC_WARN}"
     elif [[ -n "$covered_detail" ]]; then
         SPEC_DETAIL="$SPEC_FEATURES features, $SPEC_PARSED blocks: $SPEC_PASSED passed, $covered_detail"
     else

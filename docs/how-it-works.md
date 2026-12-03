@@ -1134,7 +1134,24 @@ tool gates and before `parity`:
    fresh CI checkout the directory is new and the block fails, while
    locally, where it already exists with identical content, the block
    may pass. A block that needs build output writes it to
-   `"$(mktemp -d)"` and reads it from there.
+   `"$(mktemp -d)"` and reads it from there. That dependence on leftover
+   state is why ignored files are part of the check at all.
+   The gate sees that an ignored file changed while a block ran, not who
+   changed it: a tool the session left running (an infrastructure tool
+   writing its state file, a build cache) looks the same as the block's
+   own write, and the criterion that happened to be running would take
+   the blame. So the boundary decides what a change to ignored files
+   alone means. At the agent boundary (the Stop hook) the block passes;
+   the run collects the paths over all blocks and reports them once, as
+   a warning on the `spec` gate (a `[warn] spec` line naming them in
+   the summary, `status: "warn"` in `--json`, result
+   `warn` in the attestation, where the block is a `pass` with the
+   reason `ignored files changed`). At git, at ci and without
+   `--boundary` the block fails as a mutation, as before, and the
+   failure says that the block or another process wrote the files and
+   that a `spec.snapshot_exclude` entry exempts another process's. A
+   block that also changes anything else (a tracked or untracked file,
+   git config, hooks, refs) fails at every boundary.
    Repacking (`git gc`, `git pack-refs`) changes how git stores objects
    and refs, not what they say, and is not checked; neither is
    `.git/info/refs`, the ref list that `git gc` and
@@ -1179,14 +1196,19 @@ tool gates and before `parity`:
    `*.swo`, `*~`, `.#*`, `#*#` and vim's `4913` write probe, which an
    editor holding a file open writes while a block runs. So is the state
    a Claude Code memory plugin keeps in the background, `.claude/mind.*`
-   (its store, locks and write-ahead log, #327); what an agent edits
+   (its store, locks and write-ahead log, #327) and the temporary files
+   it writes through, `.claude/.mind.*`; what an agent edits
    under `.claude/` on purpose, such as settings or skills, stays
    checked. A `.gitignore` entry is no substitute, since ignored files
-   are checked too. One
-   limit: inside a directory that is ignored as a whole, a new or deleted
-   entry also changes the directory, and that change still counts, since
-   it may be a deleted file; exempt such a directory through
-   `spec.snapshot_exclude` if an editor works in it.
+   are checked too. Inside a directory that is ignored as a whole, a new
+   or deleted entry also changes the directory itself. The directory is
+   not reported for that: the names under it are compared before and
+   after the block, and each entry that came or went is reported under
+   its own name, so an exempt file there does not fail the block and a
+   deleted file still does. A file created and removed again within the
+   block leaves nothing to report. The directory itself is named when
+   its mode or owner changed and no entry came or went in the same
+   block; a mode change next to one is not seen.
    Writes inside a nested repository or worktree (a directory below the
    root with its own `.git`, such as an agent's worktree under an ignored
    `.claude/worktrees/`) are left out of the ignored-files check by
