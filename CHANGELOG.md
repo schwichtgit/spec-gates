@@ -8,10 +8,21 @@ never touches `.specify/gates/policy.json`. New policy keys take the
 defaults stated here until you set them. Releases before 0.3.3 are
 described in their [GitHub release notes](https://github.com/schwichtgit/spec-gates/releases).
 
-## [Unreleased]
+## 0.7.0 — 2026-12-03
 
 ### Upgrading
 
+- Upgrade as for 0.6.1 (README "Upgrade"); from 0.5.x or 0.6.x, go
+  straight to 0.7.0. After `specify extension add`, run
+  `specify integration upgrade` without `--force` first, and add
+  `--force` only if the gates skills keep the old format (#359). No
+  policy key is added or changed.
+- The canary suite has 20 canaries (new: `staged`, #366).
+- Workarounds that 0.7.0 makes unnecessary, to remove at your pace:
+  `spec.snapshot_exclude` entries for `.claude/.mind.*` (#361) or for a
+  nested `.claude/` directory (#360), and, for `ssh -i` or
+  `curl --cert`/`--key` prompts, an ssh `IdentityFile` setting added only
+  to avoid them (#342).
 - The agent hook judges an `rm` by the path it deletes, however it is
   spelled. A relative target is resolved against the session's working
   directory and each `cd` before it in the command, so an `rm` outside
