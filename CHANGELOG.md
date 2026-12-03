@@ -54,6 +54,16 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   notes also say that `specify extension list` reports the vendored copy,
   while the hooks keep running the projected one until `project.sh` runs:
   a 0.7.0 install on WSL2 still failed on the old hook's input read.
+- **Attribution inside fenced code is refused again** (#392, found
+  downstream). Since 0.7.0 the branding rules skip code, and the
+  attribution check inside code knew only six verbs, so a fenced
+  "drafted by" line naming the assistant, an assisted-by trailer and a
+  vendor no-reply address passed in commit messages and PR text. The
+  attribution is now judged in the whole text, code included: more verbs
+  (drafted, assisted, co-written, co-authored), any trailer-shaped
+  `<Word>-by:` line and any no-reply address that names a configured term
+  or the standalone product name. A plain term in code still passes, and
+  `git.ai_branding.allow_phrases` exempts all three forms.
 
 ## 0.7.0 — 2026-12-03
 
