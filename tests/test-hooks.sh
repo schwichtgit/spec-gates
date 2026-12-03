@@ -1140,6 +1140,11 @@ for co in "$WM" "$WT"; do
             check "$where $mode commit ($form): the commit passes the gate" 0 test "$rc" -eq 0
             check "$where $mode commit ($form): the tree warning appears iff the tree is not the commit (#305)" 0 \
                 test "$(grep -c 'judges the working tree, not this commit: 1 file(s) with changes outside the commit,' "$WORKDIR/probe.err")" == "$differs"
+            # plain leaves pb.txt out of the commit, path leaves pa.txt out.
+            other=pb.txt
+            [[ "$form" == path ]] && other=pa.txt
+            check "$where $mode commit ($form): the tree warning names the file outside the commit" 0 \
+                test "$(grep -c "^  changed outside the commit: $other\$" "$WORKDIR/probe.err")" == "$differs"
             check "$where $mode commit ($form): the gate sees the commit's files" 0 \
                 test "$(cat "$PROBE_OUT" 2>/dev/null)" == "$want"
             check "$where $mode commit ($form): the commit holds those files" 0 \
@@ -1163,6 +1168,8 @@ git -C "$WT" add pa.txt
 (cd "$WT" && PROBE_OUT="$PROBE_OUT" git commit -q -m "docs: probe untracked") >/dev/null 2>"$WORKDIR/probe.err" || true
 check "an untracked file outside the commit is named (#305)" 0 \
     test "$(grep -c 'judges the working tree, not this commit: 0 file(s) with changes outside the commit, 1 untracked' "$WORKDIR/probe.err")" == 1
+check "the untracked path is named, and no changed file is" 0 \
+    test "$(grep -c '^  untracked: stray-305.md$' "$WORKDIR/probe.err")/$(grep -c 'changed outside the commit:' "$WORKDIR/probe.err")" == 1/0
 rm -f "$WT/stray-305.md" "$WT/ignored-305.md"
 : >"$WT_EXCLUDE"
 echo clean >>"$WT/pa.txt"
@@ -1170,6 +1177,51 @@ git -C "$WT" add pa.txt
 (cd "$WT" && PROBE_OUT="$PROBE_OUT" git commit -q -m "docs: probe clean") >/dev/null 2>"$WORKDIR/probe.err" || true
 check "a commit equal to the working tree prints no tree warning (#305)" 0 \
     test "$(grep -c 'judges the working tree' "$WORKDIR/probe.err")" == 0
+
+# More than five paths: the first five, then the count of the rest.
+for n in 1 2 3 4 5 6 7; do printf 'stray\n' >"$WT/stray-$n.md"; done
+echo many >>"$WT/pa.txt"
+git -C "$WT" add pa.txt
+(cd "$WT" && PROBE_OUT="$PROBE_OUT" git commit -q -m "docs: probe many") >/dev/null 2>"$WORKDIR/probe.err" || true
+check "seven untracked paths: five are named, then 'and 2 more'" 0 \
+    test "$(grep -c '^  untracked: stray-1.md, stray-2.md, stray-3.md, stray-4.md, stray-5.md and 2 more$' "$WORKDIR/probe.err")" == 1
+rm -f "$WT"/stray-[1-7].md
+
+# A file in the commit that also has unstaged changes is refused before
+# the gate runs: the gate would judge the tree copy, the commit takes the
+# staged one. `commit -a` and `commit <path>` take the tree copy and pass.
+partial_stage() {
+    git -C "$WT" reset -q --hard
+    echo staged >>"$WT/pa.txt"
+    git -C "$WT" add pa.txt
+    echo later >>"$WT/pa.txt"
+    rm -f "$PROBE_OUT"
+}
+partial_stage
+PARTIAL_HEAD="$(git -C "$WT" rev-parse HEAD)"
+rc=0
+(cd "$WT" && PROBE_OUT="$PROBE_OUT" git commit -q -m "docs: probe partial") >/dev/null 2>"$WORKDIR/probe.err" || rc=$?
+check "a staged file with unstaged changes: the commit is refused" 0 \
+    test "$rc/$(git -C "$WT" rev-parse HEAD)" == "1/$PARTIAL_HEAD"
+check "a staged file with unstaged changes: the refusal names the file" 0 \
+    test "$(grep -c '^BLOCKED: 1 file(s) in this commit also have unstaged changes:$' "$WORKDIR/probe.err")/$(grep -c '^    pa.txt$' "$WORKDIR/probe.err")" == 1/1
+check "a staged file with unstaged changes: the refusal names the fix and the partial commit" 0 \
+    test "$(grep -c -e '^  git add them, or stash the rest (git stash push --keep-index)' -e 'git commit -p) is this case' "$WORKDIR/probe.err")" == 2
+check "a staged file with unstaged changes: the gate did not run" 1 test -e "$PROBE_OUT"
+for form in all path skip; do
+    partial_stage
+    case "$form" in
+        all) args=(-a) pre=() ;;
+        path) args=(pa.txt) pre=() ;;
+        skip) args=() pre=(GATES_SKIP=1) ;;
+    esac
+    rc=0
+    (cd "$WT" && env ${pre[@]+"${pre[@]}"} PROBE_OUT="$PROBE_OUT" git commit -q ${args[@]+"${args[@]}"} -m "docs: probe partial $form") \
+        >/dev/null 2>"$WORKDIR/probe.err" || rc=$?
+    check "a staged file with unstaged changes, commit ($form): not refused" 0 \
+        test "$rc/$(grep -c 'also have unstaged changes' "$WORKDIR/probe.err")" == 0/0
+done
+git -C "$WT" reset -q --hard
 
 # Outside a hook (the agent boundary) it names the repository's own index.
 echo agent >>"$WT/pa.txt"

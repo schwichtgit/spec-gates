@@ -48,8 +48,11 @@ same `verify.sh` with the same policy, and CI runs all of it. An earlier
 boundary runs less only where the policy says so, and names what it skipped
 (constitution, Principle III). The git boundary checks the working tree,
 not the commit, so its half holds when the working tree matches what is
-committed; the pre-commit hook warns when tracked changes are left out of
-the commit or untracked files exist. `tests/test-parity.sh` asserts it: with
+committed; the pre-commit hook refuses a commit of a file that also has
+unstaged changes, and warns when other tracked changes are left out of
+the commit or untracked files exist. One difference is by design: a
+linter the policy enables but that is not installed is skipped at the
+agent boundary and fails at git and ci. `tests/test-parity.sh` asserts it: with
 nothing declared, identical results at every boundary, and no boundary
 re-implements the gate.
 A fourth, server-side boundary (branch protection requiring the CI check) is
@@ -118,7 +121,7 @@ self-evidencing:
   in `--json`: the policy's SHA-256, and per gate the resolved binary,
   detected version, lockfile pin, candidate vs checked file counts,
   result, and duration. Evidence, never file contents.
-- **Canaries** — `canary.sh` plants 19 known violations in disposable
+- **Canaries** — `canary.sh` plants 20 known violations in disposable
   sandboxes (dirty and lint-failing files, dangerous tool calls with and
   without jq, staged secrets, undeclared protected changes, branding,
   failing accept blocks, a tampered effective policy, and more) and requires
@@ -348,13 +351,14 @@ its enforcement frontmatter — one registry, two consumers.
   FIFO: without `mkfifo` such a block, gate or rule fails, naming it.
 - **Node** with the linters your policy uses (default: **prettier**,
   **markdownlint-cli2**). Pin them in `package.json` so local and CI agree.
-  A linter the policy enables but the host lacks does not block anything
-  by itself: every boundary passes with that gate reported `[skipped]`.
-  `doctor` and the canary suite fail on it, and the CI templates run the
-  canary suite, so a CI job without the linter fails. A new clone or
-  worktree has no `node_modules`: install there (`npm ci`) before its
-  first commit, or a custom command or accept block that calls a linter
-  fails the commit.
+  A linter the policy enables but the host lacks fails its gate at the
+  git and ci boundaries, naming the install step where the project's
+  files give one (`install it: npm ci`): a check the policy requires did
+  not run. At the agent boundary the gate is reported `[skipped]` and the
+  session can end, since a missing tool never locks the agent in.
+  `doctor` and the canary suite fail on it too. A new clone or worktree
+  has no `node_modules`: install there (`npm ci`) before its first
+  commit.
 - **shellcheck** if you lint shell. Its findings change between releases
   (0.9.0 reports SC2015 where 0.11.0 does not), so declare the version in
   `mise.toml` (`[tools]` `shellcheck = "0.11.0"`, or the version
@@ -521,7 +525,10 @@ instead of overwritten: re-run with `--keep-local <path>` (held in
 which also releases a hold. A deleted file cannot be held. A 0.3.x
 projection has no such record; there only files that differ from every
 0.3.x release stop the run. `project.sh` ends by running the canary suite
-and fails if any gate no longer blocks. The projected copy,
+and fails if any gate no longer blocks. In a new clone or linked worktree,
+install the project's toolchain first (`npm ci`, `uv sync`): without a
+linter the policy enables the suite fails, and `project.sh` names the
+install step. The projected copy,
 `.specify/gates/project.sh`, takes the same options and hands them to the
 installed copy once the install is complete.
 

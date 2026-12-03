@@ -107,6 +107,17 @@ expect "GATES_POLICY_FILE: no canary accepted ($PF_ONLY)" \
         bash "$FIX/.specify/gates/canary.sh" --json --only "$PF_ONLY" 2>/dev/null \
         | jq -r '[.canaries[] | select(.status != "blocked") | .id] | join(",")')" ""
 
+# --- a job-wide GATES_TIMELINE / GATES_PROGRESS gets no canary lines ---
+# spec and project run verify.sh on a planted failure; worktree runs it
+# through a commit.
+TL_ONLY="spec,project,worktree"
+expect "GATES_TIMELINE, GATES_PROGRESS: the canaries still block ($TL_ONLY)" \
+    "$(GATES_TIMELINE="$WORKDIR/job-timeline.tsv" GATES_PROGRESS="$WORKDIR/job-progress.txt" CLAUDE_PROJECT_DIR="$FIX" \
+        bash "$FIX/.specify/gates/canary.sh" --json --only "$TL_ONLY" 2>/dev/null \
+        | jq -r '[.canaries[].status] | join(",")')" "blocked,blocked,blocked"
+expect "GATES_TIMELINE, GATES_PROGRESS: no line from a canary's planted failure" \
+    "$(cat "$WORKDIR/job-timeline.tsv" "$WORKDIR/job-progress.txt" 2>/dev/null | wc -l | tr -d ' ')" 0
+
 # --- without git the suite cannot run, and says why (#172) ---
 NOGIT="$WORKDIR/path-nogit"
 mkdir -p "$NOGIT"
@@ -325,6 +336,23 @@ cp "$REPO_ROOT/extension/runtime/lib/spec-gate.sh" "$FIX/.specify/gates/lib/"
 expect "restored spec gate -> covered canary green again (exit 0)" \
     "$(canary "$FIX" --only covered)" 0
 
+# --- a file staged in one state and changed in the tree afterwards ---
+echo ""
+echo "=== staged canary ==="
+STJSON="$(CLAUDE_PROJECT_DIR="$FIX" bash "$FIX/.specify/gates/canary.sh" --json --only staged)"
+expect "healthy fixture: staged canary blocked" \
+    "$(jq -r '"\(.canaries[0].status) \(.failed)"' <<<"$STJSON")" "blocked 0"
+# A pre-commit hook without the refusal commits the staged copy: accepted.
+STBAD="$WORKDIR/staged-broken"
+project_fixture "$STBAD"
+# shellcheck disable=SC2016  # the hook's own text, not an expansion
+sed 's/PARTIAL="\$(staged_and_unstaged)"/PARTIAL=""/' "$FIX/.specify/gates/hooks/pre-commit" \
+    >"$STBAD/.specify/gates/hooks/pre-commit"
+RC_ST=0
+OUT_ST="$(CLAUDE_PROJECT_DIR="$STBAD" bash "$STBAD/.specify/gates/canary.sh" --only staged 2>&1)" || RC_ST=$?
+expect "a hook that lets the staged copy through: staged canary ACCEPTED, exit 1" \
+    "$RC_ST:$(grep -c '^canary: staged -- ACCEPTED.*was committed' <<<"$OUT_ST" || true)" "1:1"
+
 # --- #293: gate commands in a linked worktree build their own repository ---
 echo ""
 echo "=== worktree canary (#293) ==="
@@ -362,6 +390,16 @@ else
         >"$NOPIN/.specify/gates/policy.json"
     expect "tool absent but policy-enabled -> enforcement gap, exit 1" \
         "$(canary "$NOPIN" --only format)" 1
+    # The gap names the install step when package.json lists the tool (a
+    # new clone or linked worktree without node_modules), and none otherwise.
+    expect "no package.json: the gap names no install step" \
+        "$(CLAUDE_PROJECT_DIR="$NOPIN" bash "$NOPIN/.specify/gates/canary.sh" --json --only format 2>/dev/null \
+            | jq -r '.canaries[0].outcome' | grep -c 'install it' || true)" 0
+    printf '{ "devDependencies": { "prettier": "3.0.0" } }\n' >"$NOPIN/package.json"
+    expect "package.json lists the tool: the gap names npm ci" \
+        "$(CLAUDE_PROJECT_DIR="$NOPIN" bash "$NOPIN/.specify/gates/canary.sh" --json --only format 2>/dev/null \
+            | jq -r '.canaries[0].outcome' | grep -c 'not installed — enforcement gap (format gate); install it in this checkout: npm ci$' || true)" 1
+    rm -f "$NOPIN/package.json"
 fi
 
 # markdownlint had no canary, so a CI job that installed no linters stayed

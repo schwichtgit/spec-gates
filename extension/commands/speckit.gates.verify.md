@@ -40,6 +40,11 @@ shows as `spec: <feature>: "<label>" -- covered: <reason>`, and the spec
 gate's summary names every covered block. Covering never happens at CI;
 report covered blocks as covered, not as passed.
 
+A linter the policy enables but that is not installed fails its gate at
+git and ci (`<tool> is enabled in the policy but not installed`, with the
+install step when the project's files name one) and shows as `[skipped]`
+at agent; report it as not run, and name the install step.
+
 `GATES_TIMELINE=<file>` and `GATES_PROGRESS=<file>` make the run write a
 line per gate and accept block as it ends (timeline) or starts and ends
 (progress); set them only when the user asks for a timeline.

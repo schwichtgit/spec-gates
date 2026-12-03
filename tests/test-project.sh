@@ -908,6 +908,21 @@ fixture
 printf '#!/bin/bash\nexit 0\n' >"$D/.specify/extensions/gates/runtime/hooks/claude/validate-bash.sh"
 rc_is "an accepted canary fails the projection" 1 "$D"
 ok "the failure names the canary" grep -q 'bash -- ACCEPTED' <<<"$OUT"
+# A new clone or linked worktree without the project's tool install: the
+# failed proof names the install step. The stub stands for a canary that
+# found a policy-enabled tool missing.
+fixture
+printf '#!/bin/bash\necho "canary: format -- skipped: stub"\nexit 1\n' >"$D/.specify/extensions/gates/runtime/canary.sh"
+printf '{}\n' >"$D/package.json"
+: >"$D/uv.lock"
+rc_is "a failed proof in a checkout without its tool install -> exit 1" 1 "$D"
+ok "package.json without node_modules: npm ci is named" \
+    grep -q 'has a package.json but no node_modules: install the toolchain here (npm ci)' <<<"$OUT"
+ok "uv.lock without .venv: uv sync is named" \
+    grep -q 'has a uv.lock but no .venv: install the toolchain here (uv sync)' <<<"$OUT"
+mkdir -p "$D/node_modules" "$D/.venv"
+rc_is "a failed proof with the tools installed -> exit 1" 1 "$D"
+ok "installed toolchain: no install step is named" test "$(grep -c 'install the toolchain here' <<<"$OUT")" -eq 0
 
 echo ""
 echo "$PASS of $TOTAL tests passed."

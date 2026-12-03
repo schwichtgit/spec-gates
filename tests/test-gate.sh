@@ -1038,6 +1038,18 @@ expect "--dry-run plans a skipped gate and names the skip" \
 # either (or the spec or parity gate) could not pass once bad.md is fixed.
 echo ""
 echo "=== verify.sh --walk ==="
+# The walk fixtures enable shellcheck, and at git a linter the policy
+# enables but that is not installed fails its gate. These checks are about
+# the walk, not the linter: on a host without shellcheck a stub that
+# passes every file stands in for it, for this section.
+WALK_SAVED_PATH="$PATH"
+if ! command -v shellcheck >/dev/null 2>&1; then
+    mkdir -p "$WORKDIR/walk-stub"
+    # shellcheck disable=SC2016  # the stub's own text
+    printf '#!/bin/sh\n[ "$1" = --version ] && echo "version: 0.0.0"\nexit 0\n' >"$WORKDIR/walk-stub/shellcheck"
+    chmod +x "$WORKDIR/walk-stub/shellcheck"
+    PATH="$WORKDIR/walk-stub:$PATH"
+fi
 DW="$WORKDIR/walk"
 WALK_POL='{ "hooks": { "prettier": { "include": ["**/*.md"], "severity": "error" },
     "shellcheck": { "include": ["**/*.sh"], "severity": "error" },
@@ -1136,6 +1148,7 @@ expect "--walk at agent under a held lock defers only the walk tools" \
 kill "$FAKE" 2>/dev/null || true
 wait "$FAKE" 2>/dev/null || true
 rm -rf "$DW/.specify/gates/.lock"
+PATH="$WALK_SAVED_PATH"
 
 # --- test_severity (feature 006, US4): the task orchestrator's test step ---
 # A fake task on PATH: `task lint` passes, `task test` fails.
@@ -1343,19 +1356,37 @@ expect "no variable set: the same report and stderr" \
 TLG="$WORKDIR/tl-green"
 project "$TLG" '{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error",
     "gates": { "one": { "command": "true" }, "two": { "command": "true" } } } } }'
+# It is found at init, before the first gate: the parent here is a file.
+: >"$WORKDIR/tl-notdir"
 for var in GATES_TIMELINE GATES_PROGRESS; do
     rc=0
-    env "$var=/nonexistent/dir/f.txt" CLAUDE_PROJECT_DIR="$TLG" \
+    env "$var=$WORKDIR/tl-notdir/f.txt" CLAUDE_PROJECT_DIR="$TLG" GATES_VERBOSE=1 \
         bash "$TLG/.specify/gates/verify.sh" --boundary git >/dev/null 2>"$WORKDIR/tl-bad.err" || rc=$?
     expect "$var unwritable: exit code unchanged (0)" "$rc" 0
-    expect "$var unwritable: one warning, nothing else on stderr" \
-        "$(grep -c '^gates: warning: cannot write /nonexistent/dir/f.txt; no further [a-z]* lines this run$' "$WORKDIR/tl-bad.err")/$(wc -l <"$WORKDIR/tl-bad.err" | tr -d ' ')" "1/1"
+    expect "$var unwritable: one warning" \
+        "$(grep -c "^gates: warning: cannot write $WORKDIR/tl-notdir/f.txt; no [a-z]* lines this run\$" "$WORKDIR/tl-bad.err")/$(grep -c 'cannot write' "$WORKDIR/tl-bad.err")" "1/1"
+    expect "$var unwritable: the warning comes before the first gate" \
+        "$(grep -n -e 'cannot write' -e '^gates: output of one' "$WORKDIR/tl-bad.err" | sed -n '1s/.*cannot write.*/first/p')" first
 done
+# A missing directory is created at init, so the first gate's line is
+# kept: here gate "one" would be lost and "two" creates the directory.
+TLM="$WORKDIR/tl-mkdir"
+project "$TLM" "{ \"hooks\": { \"verify-quality\": { \"orchestrator\": \"none\", \"severity\": \"error\",
+    \"gates\": { \"one\": { \"command\": \"true\" }, \"two\": { \"command\": \"mkdir -p '$WORKDIR/tl-late/reports'\" } } } } }"
+GATES_TIMELINE="$WORKDIR/tl-late/reports/timeline.tsv" GATES_PROGRESS="$WORKDIR/tl-late/reports/progress.txt" \
+    CLAUDE_PROJECT_DIR="$TLM" bash "$TLM/.specify/gates/verify.sh" --boundary git >/dev/null 2>"$WORKDIR/tl-late.err" || true
+expect "a missing directory is created: the first gate's line is there, no warning" \
+    "$(awk -F'\t' '{ print $1 }' "$WORKDIR/tl-late/reports/timeline.tsv" 2>/dev/null | sed -n '1p')/$(grep -c ' start one$' "$WORKDIR/tl-late/reports/progress.txt" 2>/dev/null)/$(grep -c 'cannot write' "$WORKDIR/tl-late.err")" \
+    "one/1/0"
 # GATES_PROGRESS=/dev/stderr (the pre-commit terminal view) reaches stderr.
 GATES_PROGRESS=/dev/stderr CLAUDE_PROJECT_DIR="$TLG" \
     bash "$TLG/.specify/gates/verify.sh" --boundary git >"$WORKDIR/tl-se.out" 2>"$WORKDIR/tl-se.err" || true
 expect "GATES_PROGRESS=/dev/stderr: the lines are on stderr, not stdout" \
     "$(grep -c -E '^gates: [0-9:]{8} (start|end) (one|two|spec|parity)( pass [0-9]+s)?$' "$WORKDIR/tl-se.err")/$(grep -c '^gates: [0-9:]' "$WORKDIR/tl-se.out" || true)" "8/0"
+# --dry-run writes no line and creates neither file.
+GATES_TIMELINE="$WORKDIR/tl-dry/timeline.tsv" GATES_PROGRESS="$WORKDIR/tl-dry/progress.txt" CLAUDE_PROJECT_DIR="$TLG" \
+    bash "$TLG/.specify/gates/verify.sh" --boundary git --dry-run >/dev/null 2>&1 || true
+expect "--dry-run: no timeline or progress file, no directory" "$([[ -e "$WORKDIR/tl-dry" ]] && echo created || echo none)" none
 # The library alone: fields stay on one line, an unset variable is a no-op.
 TLU="$(
     # shellcheck source=../extension/runtime/lib/timeline.sh disable=SC1091
@@ -1371,6 +1402,110 @@ TLU="$(
 expect "timeline.sh: the variable is unset after init" "$TLU" "unset|"
 expect "timeline.sh: tabs, newlines and returns in fields become spaces" \
     "$(cat "$WORKDIR/tl-unit.tsv")" "a b${TAB}ci${TAB}1${TAB}2${TAB}pass${TAB}x y z"
+
+# --- a walk tool the policy enables but that is not installed ---
+# At git and ci the gate fails, whatever its severity, and names the
+# install step; at agent it is skipped (a missing tool must not lock the
+# agent in), and a run without --boundary keeps the 0.3.6 skip.
+echo ""
+echo "=== enabled tool not installed ==="
+# PATH with each directory that holds <tool> replaced by links to
+# everything else in it, so a globally installed linter does not hide the
+# case.
+path_without() { # <tool>
+    local out="" d shadow n=0
+    local -a dirs
+    IFS=: read -r -a dirs <<<"$PATH"
+    for d in "${dirs[@]}"; do
+        if [[ -n "$d" && -x "$d/$1" ]]; then
+            n=$((n + 1))
+            shadow="$WORKDIR/path-without-$1-$n"
+            mkdir -p "$shadow"
+            ln -s "$d"/* "$shadow"/ 2>/dev/null || true
+            rm -f "$shadow/$1"
+            d="$shadow"
+        fi
+        out="$out${out:+:}$d"
+    done
+    printf '%s\n' "$out"
+}
+MT_PATH="$(path_without prettier)"
+MT="$WORKDIR/missing-tool"
+project "$MT" '{ "hooks": { "prettier": { "include": ["**/*.md"], "severity": "warning" }, "verify-quality": { "orchestrator": "none", "severity": "error" } } }'
+rm -f "$MT/node_modules"
+printf '# Title\n\nBody.\n' >"$MT/README.md"
+printf '{ "devDependencies": { "prettier": "3.0.0" } }\n' >"$MT/package.json"
+mt_run() { # [flag...]: the report, then EXIT=<code>
+    local rc=0
+    PATH="$MT_PATH" CLAUDE_PROJECT_DIR="$MT" bash "$MT/.specify/gates/verify.sh" "$@" 2>&1 || rc=$?
+    echo "EXIT=$rc"
+}
+for b in git ci; do
+    OUT="$(mt_run --boundary "$b")"
+    expect_has "$b: an enabled tool that is not installed fails the run (exit 2)" "$OUT" "EXIT=2"
+    expect_has "$b: the failure names the tool and the install step" "$OUT" \
+        "  [fail] prettier -- prettier is enabled in the policy but not installed (node_modules/.bin or PATH); install it: npm ci"
+done
+expect "ci: the attestation entry is a failure with the fixed reason" \
+    "$(PATH="$MT_PATH" CLAUDE_PROJECT_DIR="$MT" bash "$MT/.specify/gates/verify.sh" --boundary ci --json 2>/dev/null \
+        | jq -r '.attestation.gates[0] | "\(.name):\(.result):\(.reason):\(.checked)"')" \
+    "prettier:fail:prettier not installed:0"
+OUT="$(mt_run --boundary agent)"
+expect_has "agent: still skipped, the run passes (exit 0)" "$OUT" "EXIT=0"
+expect_has "agent: reported skipped with the reason" "$OUT" "  [skipped] prettier -- prettier not installed"
+OUT="$(mt_run 2>&1)"
+expect_has "no --boundary: skipped as in 0.3.6 (exit 0)" "$OUT" "EXIT=0"
+# No package.json entry: no install step is claimed.
+rm -f "$MT/package.json"
+OUT="$(mt_run --boundary ci)"
+expect "ci, no package.json: the failure names no install step" \
+    "$(grep -c 'not installed (node_modules/.bin or PATH)$' <<<"$OUT")/$(grep -c 'install it:' <<<"$OUT")" "2/0"
+# A custom command that runs the walk without --boundary takes the
+# boundary of the run it is part of.
+jq '.hooks["verify-quality"] = { "orchestrator": "custom", "severity": "error", "custom_command": "bash .specify/gates/verify.sh --walk" }' \
+    "$MT/.specify/gates/policy.json" >"$MT/policy.tmp" && mv "$MT/policy.tmp" "$MT/.specify/gates/policy.json"
+expect_has "a nested walk at ci fails on the missing tool (exit 2)" "$(mt_run --boundary ci)" "EXIT=2"
+expect_has "a nested walk at git fails on the missing tool (exit 2)" "$(mt_run --boundary git)" "EXIT=2"
+expect_has "a nested walk at agent skips it (exit 0)" "$(mt_run --boundary agent)" "EXIT=0"
+# A walk on this root that no gate command of it started (a fixture walked
+# from another run's accept block inherits that run's GATES_BOUNDARY) skips,
+# also when started in the root itself.
+expect_has "a walk outside a gate command ignores an inherited boundary (exit 0)" \
+    "$(cd "$MT" && GATES_BOUNDARY=ci mt_run --walk)" "EXIT=0"
+expect_has "a walk from another project's gate command ignores its boundary (exit 0)" \
+    "$(GATES_BOUNDARY=ci GATES_GATE_ROOT="$WORKDIR" mt_run --walk)" "EXIT=0"
+# The check mode called directly (#370), as a project gate or a custom
+# command may: in a gate run at git or ci a missing tool fails it too.
+mt_check() { # [VAR=value...]: formatter-dispatch.sh --check on the fixture; the output, then EXIT=<code>
+    local rc=0
+    env PATH="$MT_PATH" "$@" bash "$MT/.specify/gates/lib/formatter-dispatch.sh" --check \
+        --tool prettier --project-root "$MT" 2>&1 || rc=$?
+    echo "EXIT=$rc"
+}
+printf '{ "devDependencies": { "prettier": "3.0.0" } }\n' >"$MT/package.json"
+for b in git ci; do
+    OUT="$(mt_check GATES_BOUNDARY="$b" GATES_GATE_ROOT="$MT")"
+    expect_has "direct --check in a $b gate run: a missing tool fails it (exit 1)" "$OUT" "EXIT=1"
+    expect_has "direct --check in a $b gate run: the install step is named" "$OUT" \
+        "gates: prettier is enabled in the policy but not installed (node_modules/.bin or PATH); install it: npm ci"
+done
+expect_has "direct --check in an agent gate run: exit 0" "$(mt_check GATES_BOUNDARY=agent GATES_GATE_ROOT="$MT")" "EXIT=0"
+expect_has "direct --check by hand: exit 0" "$(mt_check)" "EXIT=0"
+expect_has "direct --check from another project's gate run: exit 0" \
+    "$(mt_check GATES_BOUNDARY=ci GATES_GATE_ROOT="$WORKDIR")" "EXIT=0"
+mv "$MT/README.md" "$MT/README.txt"
+expect_has "direct --check with nothing to check stays 0 at ci" \
+    "$(mt_check GATES_BOUNDARY=ci GATES_GATE_ROOT="$MT")" "EXIT=0"
+mv "$MT/README.txt" "$MT/README.md"
+# Through verify.sh: a project gate that calls the check mode fails at ci
+# and passes at agent.
+jq '.hooks["verify-quality"] = { "orchestrator": "custom", "severity": "error", "custom_command": "true",
+    "gates": { "fmt": { "command": "bash .specify/gates/lib/formatter-dispatch.sh --check --tool prettier --project-root ." } } }' \
+    "$MT/.specify/gates/policy.json" >"$MT/policy.tmp" && mv "$MT/policy.tmp" "$MT/.specify/gates/policy.json"
+OUT="$(mt_run --boundary ci)"
+expect_has "a project gate calling --check fails at ci (exit 2)" "$OUT" "EXIT=2"
+expect_has "a project gate calling --check: the gate is named failed" "$OUT" "  [fail] fmt"
+expect_has "a project gate calling --check passes at agent" "$(mt_run --boundary agent)" "  [pass] fmt"
 
 echo ""
 echo "$PASS passed, $FAIL failed, $SKIP skipped ($TOTAL total)"

@@ -252,7 +252,10 @@ refuses every commit while `verify.sh` cannot run, `pr-check.sh` and
 `verify.sh` in CI exit with an error, and the Write/Edit and Bash hooks
 keep working in raw mode. Only a red gate, never a missing tool, refuses
 a stop, and only the first one: the agent's next stop is let through
-(see `Stop` above).
+(see `Stop` above). A linter the policy enables but that is not installed
+follows the same rule: its gate is `[skipped]` at the agent boundary and
+fails at git and ci, with the install step where `package.json` lists
+the tool (`npm ci`).
 
 **Project rules.** A project adds its own refusals as scripts in
 `.specify/gates/hooks.local.d/<hook>/` for `protect-files`,
@@ -268,13 +271,23 @@ file.
 When work becomes history. `pre-commit` blocks commits to `main`, scans
 staged content for secrets and forbidden files (renamed and typechanged
 files included), and runs the same verify
-entrypoint. That run judges the working tree, not the commit: an unstaged
-fix can let a broken commit pass (CI then fails), and an untracked file
-can fail a clean one. When the working tree differs from the commit
-(tracked changes the commit leaves out, for `git commit -a` and
-`git commit <paths>` too, or untracked files that are not ignored),
-`pre-commit` prints one line, `gates: warning: the gate judges the working
-tree, not this commit: ...`, with the counts. `commit-msg` enforces Conventional Commits and refuses
+entrypoint. That run judges the working tree, not the commit. A file in
+the commit that also has unstaged changes is therefore refused before the
+gate runs (`BLOCKED: 1 file(s) in this commit also have unstaged
+changes:`, then the paths): the gate would judge the tree copy while the
+commit takes the staged one, so a file staged unformatted and formatted
+afterwards passed here and failed the same check in CI. `git add` the
+rest, or stash it (`git stash push --keep-index`), and commit again. A
+partial commit of one file (`git add -p`, `git commit -p`) is exactly
+this case; `git commit -a` and `git commit <paths>` take the tree copy of
+what they commit and are not affected. The index itself is not gated.
+Other differences stay a warning, because an untracked file can still
+fail a clean commit: for tracked changes the commit leaves out (for
+`git commit -a` and `git commit <paths>` too) and untracked files that
+are not ignored, `pre-commit` prints `gates: warning: the gate judges the
+working tree, not this commit: ...` with the counts, and names the paths
+on the lines below it (the first five of each kind, then `and N more`).
+`commit-msg` enforces Conventional Commits and refuses
 AI-isms, emoji (anywhere in the message, not only the subject; comment
 lines and the scissors section are dropped first), AI branding and
 `Co-Authored-By` trailers. The branding
@@ -810,7 +823,10 @@ custom command to include the built-in checks; doctor recommends it
 when a `custom_command` or a project gate calls `lib/formatter-dispatch.sh`,
 directly or one level down: in the `npm`, `pnpm` or `yarn` script the
 command runs, or in a project file the command or that script names
-(`bash scripts/quality.sh`). Deeper calls go unreported. Inside a gate run it joins that run's lock and prints one
+(`bash scripts/quality.sh`). Deeper calls go unreported. A direct
+`formatter-dispatch.sh --check` call in a gate run at git or ci exits 1
+when its tool has files to check but is not installed, naming the
+install step, as the walk's own gate fails there. Inside a gate run it joins that run's lock and prints one
 `##gates-fail##` line for its first failure, so the calling gate's
 summary names the failing file. A walk started from inside a walk
 refuses (exit `1`): the walk never runs the orchestrator, so a
@@ -1000,18 +1016,22 @@ shows what is running; otherwise its output is unchanged (and, as
 before, it runs no gate when nothing is staged). `verify.sh` reads both
 variables once and unsets them for everything it starts, so a nested run
 (a fixture in an accept block, a canary sandbox) never writes to the
-caller's files. A file that cannot be written warns once and changes no
+caller's files. `canary.sh` unsets both as well, so variables set for a
+whole CI job get no lines from the canaries' planted failures. The run
+creates each file's directory and the file when it starts; a file that
+still cannot be written warns once, before the first gate, and changes no
 outcome. A timeline or progress file inside the project is written
 between accept blocks, so each block then takes its own read-only
 snapshot and the lines never count as a block's writes.
 
 **Canaries.** `canary.sh` (projected next to `verify.sh`) plants known
 violations in `mktemp` sandboxes and requires the real entrypoints to
-reject them, 19 probes in all:
+reject them, 20 probes in all:
 
 - the format, markdown and shell probes run through `verify.sh` itself;
   when the tool is missing but the policy enables it, the probe fails as
-  an enforcement gap, so a CI job that installed no linters is red;
+  an enforcement gap and names the install step (`npm ci`), so a CI job
+  that installed no linters is red;
 - the hook probes pipe crafted tool calls through the projected hooks, the
   command and file probes once with jq and once without it;
 - `bulk` and `local` prove the bulk-staging setting and that a project rule
@@ -1037,6 +1057,9 @@ reject them, 19 probes in all:
   a temp directory): the sandbox's main repository must stay non-bare and
   the worktree's index unchanged, so gate commands cannot reach the
   caller's repository through git's hook variables (#293);
+- `staged` stages a file, changes it in the working tree and commits:
+  the pre-commit hook must refuse, since the gate would judge the tree
+  copy while the commit takes the staged one;
 - `spec`, `errexit` and `contract` are described with their gates below.
 
 Hooks run by path, as Claude Code runs them, so their shebang picks the
