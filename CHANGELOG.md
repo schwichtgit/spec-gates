@@ -22,6 +22,16 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   that starts with `$PWD`, `$CLAUDE_PROJECT_DIR`, `$HOME` or `$TMPDIR` is
   resolved; one that starts with another variable or a command
   substitution now asks instead of passing.
+- **`find -delete` and `find -exec rm` are checked** (#389, found
+  downstream). The rm guard read only `rm` itself, so
+  `find .. -name x -exec rm -rf {} +` and `find / -delete` passed. A
+  deleting `find` (`-delete`, `-exec`, `-execdir`, `-ok`, `-okdir` with
+  `rm`) now counts as an `rm` of its start paths: refused outside the
+  project, its repository and the temp directories, and from the project
+  root or a `.git` when no test narrows it (`find . -delete`). A start
+  path it cannot resolve, and a `find` from the root narrowed only by
+  `-type` or `-maxdepth` or by tests joined with an `-o` outside
+  parentheses, ask. `find . -name '*.tmp' -delete` runs.
 
 ## 0.7.0 — 2026-12-03
 

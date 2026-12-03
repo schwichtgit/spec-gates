@@ -3028,6 +3028,43 @@ if [[ ${#top_cases[@]} -gt 0 ]]; then
 fi
 
 echo ""
+echo "=== rm guard: find -delete and find -exec rm delete from their start paths (#389) ==="
+# A find that deletes (-delete, or -exec, -execdir, -ok, -okdir running
+# rm) is checked like an rm of each start path: outside the project, its
+# repository and the temp directories refused; from the project root or
+# a .git refused when nothing narrows what it selects (#388); a start
+# path that cannot be resolved asks.
+# shellcheck disable=SC2016  # literal command text under test
+for c in 'find .. -name x -exec rm -rf {} +' 'find / -name x -exec rm -rf {} \;' 'find /var/data -delete' \
+    'find .. -maxdepth 1 -name x -exec rm -rf {} +' 'find "$PWD/.." -name x -delete' 'find "$CLAUDE_PROJECT_DIR" -delete' \
+    'find . ../other -name x -delete' 'cd /var && find data -delete' 'find ~/Documents -name x -delete' \
+    'find -L /etc -name x -execdir rm {} \;' 'find /srv -name x -ok rm {} \;' 'find /srv -name x -okdir /bin/rm {} \;' \
+    'sudo find /opt -name x -exec sudo rm -f {} +' 'find /srv \( -name a -o -name b \) -delete' \
+    "find /srv -name x -exec echo {} ';' -delete" 'find -f /srv -name x -delete' \
+    'find . -delete' 'find . -mindepth 1 -delete' 'find ./ -exec rm -rf {} +' 'cd .. && find proj -delete' \
+    'find . -name .git -exec rm -rf {} +' "find . -name '*' -delete" "find . -iname '.GIT' -prune -exec rm -rf {} +" \
+    'find .git -delete' 'find vendor/lib/.git -depth -delete' \
+    "find . -name '[a\\]' -delete; cd /var && rm -rf data" 'echo `rm -rf ../other`'; do
+    rp_check "a deleting find refused: $c" 2 "$c"
+done
+check "the refusal names the start path" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh' 2>&1); grep -qF 'find deletion from a start path outside the project and the temp directories: .. (resolves to $RP)' <<<\"\$out\"" _ "$(rp_payload 'find .. -name x -exec rm -rf {} +')"
+# shellcheck disable=SC2016  # literal command text under test
+for c in "find . -name '*.tmp' -delete" 'find build -name x -exec rm -f {} +' 'find . -name x -exec rm -rf {} +' \
+    'find src -delete' "find $RP/proj/build -name '*.o' -delete" 'find /tmp/x -delete' 'find $TMPDIR/x -delete' \
+    'find .. -name x' 'find / -name x -exec ls {} \;' 'find . -name x -exec grep -l rm {} +' \
+    "find . -newer stamp -name '*.log' -exec rm {} \\;" 'cd src && find . -delete' 'find . ! -name .git -name "*.bak" -delete' \
+    'find src -name x -exec rm -f {} \; -path ../other -prune' 'find src -name x -exec rm -f {} + -path ../other -prune' \
+    "find . \\( -name '*.pyc' -o -name '*.pyo' \\) -delete" "find src -name '[ab]*.o' -delete" 'x=`cd /var && pwd`; rm -rf ./build'; do
+    check "a find inside the project or temp, or one that deletes nothing, allowed: $c" 0 bash -c "out=\$(printf '%s' \"\$1\" | HOME=/home/gates-user TMPDIR=/tmp/gates-t CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh') && [[ -z \"\$out\" ]]" _ "$(rp_payload "$c")"
+done
+# shellcheck disable=SC2016  # literal command text under test
+for c in 'find "$D" -delete' 'find $SRC -name x -exec rm {} +' 'cd "$D" && find . -delete' 'find "a b" -delete' \
+    'find . -type f -delete' 'find . -maxdepth 1 -exec rm -rf {} +' "find . -name '*.o' -o -name x -delete" \
+    "find .git -name '*.lock' -delete" "find . -name '[.]git' -exec rm -rf {} +" 'find `pwd` -delete'; do
+    askcheck "a deleting find whose start or scope is uncertain asks: $c" "$(rp_payload "$c")" validate-bash.sh CLAUDE_PROJECT_DIR="$RP/proj"
+done
+
+echo ""
 echo "=== validate-pr: an unreadable body file says when and where it is read ==="
 # The hook reads the file before the command runs, and a relative path
 # from its own working directory: the refusal says both.

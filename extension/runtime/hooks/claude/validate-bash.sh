@@ -428,7 +428,13 @@ AWK
 #      (#388) -- blocked
 #      outside the temp roots, so `rm -rf .`, `cd .. && rm -rf <project>`
 #      and `rm -rf .git` are refused; the objects or refs of a .git ask,
-#      and anything else under a .git (`rm -f .git/index.lock`) runs.
+#      and anything else under a .git (`rm -f .git/index.lock`) runs;
+#   5. a find that deletes (-delete, or -exec rm and its -execdir, -ok,
+#      -okdir forms) is read as an rm of its start paths (#389): refused
+#      outside the project, its repository and the temp roots, and from
+#      the project root or a .git when no test narrows what it selects
+#      (`find . -delete`); `find . -name '*.tmp' -delete` runs. A start
+#      path it cannot resolve asks.
 # All read RMCMD, the command without its data (#218, #205): quoted
 # heredoc bodies, literal commit messages and gh bodies are left out, a
 # backtick ends a segment, and a redirect target (`grep -n rm x >
@@ -488,7 +494,7 @@ fi
 # directories to itself. rm counts as the command word, also behind a
 # wrapper, find -exec, xargs or the opening quote of an `sh -c` or eval
 # string, also spelled \rm, so `git rm`, `docker rm` and `npm rm` are not
-# read.
+# read. A find that deletes adds "F" and "FU" lines (findstarts).
 rm_rel_awk() {
     cat <<'AWK'
     function norm(p,    n, a, k, m, o, out) {
@@ -524,6 +530,91 @@ rm_rel_awk() {
         if (substr(t, 1, 1) == "/") return norm(t)
         return d == "?" ? "?" : norm(d "/" t)
     }
+    # A find -name pattern without [ or \ as an anchored regular
+    # expression.
+    function g2r(p,    r, k, n, ch) {
+        r = "^"; n = length(p)
+        for (k = 1; k <= n; k++) {
+            ch = substr(p, k, 1)
+            if (ch == "*") r = r ".*"
+            else if (ch == "?") r = r "."
+            else if (index("\\.^$+(){}|/[]", ch)) r = r "\\" ch
+            else r = r ch
+        }
+        return r "$"
+    }
+    # A find that deletes (-delete, or -exec, -execdir, -ok, -okdir
+    # running rm) deletes from its start paths (#389). One line per start path
+    # and directory: "F <resolved> <start> <scope>", or "FU <start>" when
+    # it cannot be resolved. scope is "a" when the expression selects
+    # everything (no test, or only options such as -mindepth, or a -name
+    # that matches .git), "q" when only -type, -xtype or -maxdepth narrows
+    # it, an -o outside parentheses joins the tests or a -name pattern has
+    # a bracket or backslash, "f" when a test narrows it.
+    function findstarts(    j, k, t, e, np, P, del, nar, part, alt, dg, ex, prev, pat, r, q, d, scope, unk, pd) {
+        np = 0
+        for (j = i; j <= nw; j++) {
+            t = uq(w[j])
+            if (t ~ /^-[HLPEXsxd]+$/ || t ~ /^-O[0-9]*$/) continue
+            if (t == "-D") { j++; continue }
+            if (t == "-f") { j++; if (j <= nw) P[++np] = w[j]; continue }
+            break
+        }
+        for (; j <= nw; j++) {
+            t = uq(w[j])
+            if (t ~ /^[-!,]/ || t == "\006" || t == "\007" || t == "\005") break
+            P[++np] = w[j]
+        }
+        if (np == 0) P[++np] = "."
+        del = 0; nar = 0; part = 0; alt = 0; dg = 0; ex = 0; prev = ""; unk = 0; pd = 0
+        for (; j <= nw; j++) {
+            t = uq(w[j])
+            if (ex) {
+                if (t == "\005" || (t == "+" && prev == "{}")) ex = 0
+                prev = t; continue
+            }
+            if (t ~ /^-(exec|execdir|ok|okdir)$/) {
+                ex = 1
+                for (k = j + 1; k <= nw; k++) {
+                    e = uq(w[k]); gsub(/\\/, "", e)
+                    if (e == "" || e ~ WRAP || e ~ /^[A-Za-z_][A-Za-z0-9_]*=/ || e ~ /^-/) continue
+                    break
+                }
+                if (k <= nw && base(e) == "rm") del = 1
+            } else if (t == "-delete") del = 1
+            else if (t == "-name" || t == "-iname") {
+                pat = uq(w[j + 1]); j++
+                if (prev != "!" && prev != "-not") {
+                    if (t == "-iname") pat = tolower(pat)
+                    # A bracket or a backslash: whether it matches .git
+                    # is not worked out here.
+                    if (pat ~ /[[\\]/) unk = 1
+                    else if (".git" ~ g2r(pat)) dg = 1
+                }
+                nar = 1
+            } else if (t == "\006") pd++
+            else if (t == "\007") pd--
+            else if ((t == "-o" || t == "-or") && pd <= 0) alt = 1
+            else if (t ~ /^-(mindepth|regextype|fprint|fprint0|fls)$/) j++
+            else if (t ~ /^-(fprintf)$/) j += 2
+            else if (t ~ /^-(printf)$/) j++
+            else if (t ~ /^-(maxdepth|type|xtype)$/) { part = 1; j++ }
+            else if (t ~ /^-(depth|d|xdev|x|mount|follow|noleaf|ignore_readdir_race|noignore_readdir_race|daystart|print|print0|ls|true|a|and|not|warn|nowarn|prune)$/) ;
+            else if (t ~ /^-./) nar = 1
+            prev = t
+        }
+        if (!del) return
+        scope = (dg || (!nar && !part)) ? "a" : (nar && !alt && !unk) ? "f" : "q"
+        for (k = 1; k <= np; k++) {
+            r = P[k]; t = uq(r); q = r
+            if (gsub(/"/, "", q) % 2 || gsub(/'/, "", q) % 2) t = "-"
+            for (j = 1; j <= nd; j++) {
+                d = (t == "~" || t == "") ? (home == "" ? "?" : home) : cdto(D[j], t)
+                if (d == "?") { e = (t == "-" ? r : t); gsub(/\010/, "`...`", e); printf "FU\t%s\n", e }
+                else printf "F\t%s\t%s\t%s\n", d, t, scope
+            }
+        }
+    }
     function setdirs(str) { nd = split(str, D, SUBSEP) }
     function dirs(   k, str) { str = D[1]; for (k = 2; k <= nd; k++) str = str SUBSEP D[k]; return str }
     function adddir(d,    k) { for (k = 1; k <= nd; k++) if (D[k] == d) return; D[++nd] = d }
@@ -534,11 +625,22 @@ rm_rel_awk() {
     }
     { s = s (NR > 1 ? "\n" : "") $0 }
     END {
-        # An opening backtick leaves a mark word (\010) where its command
-        # substitution stands, so an rm target that is one asks; past a
-        # thousand backticks the marks are left out.
+        # A backtick command substitution becomes a mark word (\010), so
+        # an rm target or find start path that is one asks and the words
+        # after it stay in the command; its own command follows as a
+        # ( ... ) group. Past a thousand backticks they stay separators.
         nb = split(s, B, "`")
-        if (nb > 1 && nb < 1000) { s = B[1]; for (k = 2; k <= nb; k++) s = s (k % 2 ? "`" : " \010 `") B[k] }
+        if (nb > 1 && nb < 1000) {
+            s = B[1]; t = ""
+            for (k = 2; k <= nb; k++) {
+                if (k % 2) s = s B[k]
+                else { s = s " \010 "; t = t "\n(" B[k] ")" }
+            }
+            s = s t
+        }
+        # find's own \; ( ) (escaped or quoted) are words, not
+        # separators: \005, \006 and \007.
+        gsub(/\\;|';'|";"/, " \005 ", s); gsub(/\\\(|'\('|"\("/, " \006 ", s); gsub(/\\\)|'\)'|"\)"/, " \007 ", s)
         # One segment per line, its first character the separator before
         # it: \001 for &&, \003 and \004 for ( and ), \002 for the rest.
         gsub(/\n/, "\n\002", s); gsub(/&&/, "\n\001", s); gsub(/\|\||[;&|`]/, "\n\002", s)
@@ -559,7 +661,7 @@ rm_rel_awk() {
             if (mark == "\004" && depth > 0) setdirs(stack[depth--])
             if (nd > 16) { nd = 1; D[1] = "?" }
             nw = split(g, w, /[ \t]+/)
-            i = 1
+            i = 1; fx = 0
             while (i <= nw) {
                 # The command word, without a backslash (\rm): past
                 # wrappers, their options, numbers and durations (nice 5,
@@ -593,6 +695,7 @@ rm_rel_awk() {
                     dd = 0
                     for (; i <= nw; i++) {
                         t = uq(w[i])
+                        if (t == "\005" || (fx && t == "+")) break
                         if (t == "\010") { printf "V\t%s\n", "`...`"; continue }
                         if (t ~ /[<>]/) { if (t ~ /^[0-9&]*[<>][<>|]*$/) i++; continue }
                         if (!dd && t == "--") { dd = 1; continue }
@@ -614,10 +717,12 @@ rm_rel_awk() {
                     }
                     break
                 }
+                if (c == "find") findstarts()
                 # Another command: one it runs may follow (find -exec rm,
                 # sh -c 'rm ...', eval "cd ...").
                 for (; i <= nw; i++) {
                     t = uq(w[i])
+                    if (t ~ /^(-exec|-execdir|-ok|-okdir)$/) fx = 1
                     if (t ~ /^(-c|eval|-exec|-execdir|-ok|-okdir)$/) { i++; break }
                 }
             }
@@ -699,15 +804,35 @@ rm_guarded() {
 RM_UNKNOWN=""
 RM_HIST=""
 RM_VAR=""
-if [[ -z "$BLOCKED" ]] && grep -qE '(^|[^[:alnum:]_.-])rm[[:space:]]' <<<"$RMCMD"; then
+RM_FIND=""
+if [[ -z "$BLOCKED" ]] && grep -qE '(^|[^[:alnum:]_.-])(rm|find)[[:space:]]' <<<"$RMCMD"; then
     # From the cwd's real path when it resolves: rm_inside knows the
     # project root by both spellings (/tmp and /private/tmp).
     _rm_cwd="$(cd "$CWD" 2>/dev/null && pwd -P)" || _rm_cwd="$CWD"
     _rm_hit=""
-    while IFS=$'\t' read -r _k _p _a; do
+    _find_hit=""
+    while IFS=$'\t' read -r _k _p _a _x; do
         case "$_k" in
             U) [[ -n "$RM_UNKNOWN" ]] || RM_UNKNOWN="$_p" ;;
             V) [[ -n "$RM_VAR" ]] || RM_VAR="$_p" ;;
+            FU) [[ -n "$RM_FIND" ]] || RM_FIND="$_p, a start path this check cannot resolve" ;;
+            F)
+                # A find from the project root or a .git deletes all of it
+                # when nothing narrows what it selects; a narrowing test
+                # keeps `find . -name '*.tmp' -delete` running.
+                [[ -z "$_find_hit" ]] || continue
+                rm_guarded "$_p"
+                case "$RM_KIND:$_x" in
+                    top:a) _find_hit="the project root, its repository or a directory above them: $_a (resolves to $_p)" ;;
+                    git:a) _find_hit="a repository's .git: $_a (resolves to $_p)" ;;
+                    top:q | git:? | hist:a | hist:q)
+                        [[ -n "$RM_FIND" ]] || RM_FIND="$_a (resolves to $_p), and the tests may select the whole tree or a .git"
+                        ;;
+                esac
+                if [[ -z "$_find_hit" ]] && ! rm_inside "$_p"; then
+                    _find_hit="a start path outside the project and the temp directories: $_a (resolves to $_p)"
+                fi
+                ;;
             R)
                 [[ -z "$_rm_hit" ]] || continue
                 rm_guarded "$_p"
@@ -727,6 +852,8 @@ if [[ -z "$BLOCKED" ]] && grep -qE '(^|[^[:alnum:]_.-])rm[[:space:]]' <<<"$RMCMD
         awk "$(rm_rel_awk)" <<<"$RMCMD")
     if [[ -n "$_rm_hit" ]]; then
         BLOCKED="Destructive rm command on $_rm_hit"
+    elif [[ -n "$_find_hit" ]]; then
+        BLOCKED="Destructive find deletion from $_find_hit"
     fi
 fi
 
@@ -814,6 +941,9 @@ if [[ -n "$RM_UNKNOWN" ]]; then
 fi
 if [[ -n "$RM_VAR" ]]; then
     defer_ask "this rm names $RM_VAR, a path that starts with a variable or command substitution this check cannot resolve, so it cannot tell whether the path is the project, a .git or outside the project and the temp directories; confirm it"
+fi
+if [[ -n "$RM_FIND" ]]; then
+    defer_ask "this find deletes from $RM_FIND; confirm it"
 fi
 if [[ -n "$RM_HIST" ]]; then
     defer_ask "this rm deletes $RM_HIST, the objects or refs of a repository, which hold its history; confirm it"

@@ -49,7 +49,8 @@ spec-gates uses four of them:
   asks.
 - `PreToolUse(Bash)` → `validate-bash.sh`: refuses destructive commands
   (`rm` of root, home, the project root, a `.git` or a path outside the
-  temp directories, read from
+  temp directories, also through `find -delete` or `find -exec rm`,
+  read from
   the command without its data: quoted heredoc bodies not fed to a shell,
   literal commit messages and `gh` bodies, redirect targets; a relative
   target counts as the path it resolves to, see "Relative `rm` targets";
@@ -213,6 +214,22 @@ so a symlink is not followed; and `rm` is read as the command word, behind a wra
 after `find -exec` or `xargs`, and at the start of an `sh -c` or `eval`
 string. Scratch work belongs under `mktemp -d`, where deleting is
 allowed.
+
+A `find` that deletes (`-delete`, or `-exec rm` and its `-execdir`,
+`-ok` and `-okdir` forms) is read as an `rm` of the paths it starts
+from, resolved the same way. A start path outside the project, its
+repository and the temp directories is refused
+(`find .. -name x -exec rm -rf {} +`, `find / -name x -delete`). From
+the project root or a `.git`, a `find` whose tests do not narrow what it
+selects is refused: no test, only options such as `-mindepth`, or a
+`-name` that matches `.git` (`find . -delete`,
+`find . -name '*' -delete`). One narrowed only by `-type` or
+`-maxdepth`, one with an `-o` outside parentheses, one whose `-name`
+pattern has a bracket or backslash, and a narrowed `find` in a `.git`
+ask. In-project cleanup such as `find . -name '*.tmp' -delete`,
+`find . \( -name '*.pyc' -o -name '*.pyo' \) -delete` or
+`find build -exec rm -f {} +` runs. A start path the hook cannot resolve
+(`find "$D" -delete`, a backtick substitution) asks.
 
 **Key files without a prompt.** A command that names a key file
 (`*.pem`, `*.key`, `id_rsa*` and the rest of the forbidden-name list)
