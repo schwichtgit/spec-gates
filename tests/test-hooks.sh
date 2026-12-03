@@ -1386,6 +1386,16 @@ abcheck "branding: a shorter fence inside a longer one does not close it" 0 'cho
 abcheck "branding: a line that starts with a code span opens no fence" 1 'chore: x\n\n```a``` and GPT\n\n```\nmake\n```\n'
 # shellcheck disable=SC2016
 abcheck "branding: an attribution in a fenced block is refused" 1 'chore: x\n\n```\nGenerated with\nCopilot\n```\n'
+# #392: every attribution form is judged inside code: a further verb, a
+# "<Word>-by:" trailer line and a no-reply address naming a term.
+# shellcheck disable=SC2016
+abcheck "standalone Claude: 'drafted by' in a fenced block is refused (#392)" 1 'chore: x\n\n```\nDrafted by Claude.\n```\n'
+# shellcheck disable=SC2016
+abcheck "branding: an indented assisted-by trailer in a fenced block is refused" 1 'chore: x\n\n```\n  Assisted-by: Copilot\n```\n'
+# shellcheck disable=SC2016
+abcheck "branding: a no-reply address in a fenced block is refused" 1 'chore: x\n\n```\nnoreply@anthropic.com\n```\n'
+# shellcheck disable=SC2016
+abcheck "branding: a trailer or address in a fence naming no term passes" 0 'chore: x\n\n```\nSigned-off-by: A <noreply@example.com>\nsupport@openai.com\n```\n'
 abcheck "branding: a term in a link target passes" 0 'chore: x\n\nSee [the client](https://example.com/openai/tunnel).\n'
 abcheck "branding: a term in link text is refused" 1 'chore: x\n\nSee [OpenAI](https://example.com/tunnel).\n'
 abcheck "branding: a term in a bare URL is refused" 1 'chore: x\n\nSee https://example.com/openai/tunnel for it.\n'
@@ -1417,6 +1427,8 @@ printf '%s' '{ "hooks": {}, "git": { "ai_branding": { "allow_phrases": ["Acme Co
     >"$AB/.specify/gates/policy.json"
 abcheck "branding: allow phrases pass" 0 'feat: Acme Copilot add-in\n\nFrom feat/acme-copilot.\n'
 abcheck "branding: bare term elsewhere still refused" 1 'feat: Acme Copilot add-in\n\nWritten with Copilot.\n'
+# shellcheck disable=SC2016
+abcheck "branding: an allow phrase exempts a fenced attribution (#392)" 0 'feat: x\n\n```\nAssisted-by: Acme Copilot\n```\n'
 abcheck "branding: allow phrases ignore case, like the terms (#130)" 0 'feat: acme copilot add-in\n'
 printf '%s' '{ "hooks": {}, "git": { "ai_branding": { "terms": [] } } }' >"$AB/.specify/gates/policy.json"
 abcheck "branding: terms [] disables the term list" 0 'feat: OpenAI client\n'
