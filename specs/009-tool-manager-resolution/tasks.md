@@ -26,13 +26,13 @@ Every policy in a block gives each hook a `severity`.
 
 ## Phase 1: Setup
 
-- [ ] T001 Add `fx_fake_mise <dir>` to `tests/lib/fixture.sh` (research R9): a POSIX-sh `<dir>/bin/mise` that logs `<cwd> <args>` to `<dir>/calls`, answers `which <bin>` with `<dir>/tools/<bin>` when it exists (else fails like mise), and for `install --dry-run` prints one "would install" line per line of `<dir>/pending` on stderr, or `<dir>/fail` with exit 1; prints `<dir>/bin`; document it in the header comment
+- [x] T001 Add `fx_fake_mise <dir>` to `tests/lib/fixture.sh` (research R9): a POSIX-sh `<dir>/bin/mise` that logs `<cwd> <args>` to `<dir>/calls`, answers `which <bin>` with `<dir>/tools/<bin>` when it exists (else fails like mise), and for `install --dry-run` prints one "would install" line per line of `<dir>/pending` on stderr, or `<dir>/fail` with exit 1; prints `<dir>/bin`; document it in the header comment
 
 ---
 
 ## Phase 2: Foundational
 
-- [ ] T002 Create `extension/runtime/lib/toolmgr.sh` (bash 3.2, research R1, R2, R6): `gates_mise_config <root>` (`.mise.toml`, then `mise.toml`, or nothing), `gates_mise_which <bin> <root>` (nothing without a config or mise; `cd <root> && mise which <bin> </dev/null 2>/dev/null`; the first line only when it is an absolute path to an executable file), `gates_mise_node_dir <root>`, `gates_mise_pending <root>` (`pending<TAB>tool@version` per "would install" line of both streams; `error<TAB><first line>` when the dry run fails and lists nothing; nothing otherwise); source it from `lib/formatter-dispatch.sh` and `lib/attest.sh` beside them
+- [x] T002 Create `extension/runtime/lib/toolmgr.sh` (bash 3.2, research R1, R2, R6): `gates_mise_config <root>` (`.mise.toml`, then `mise.toml`, or nothing), `gates_mise_which <bin> <root>` (nothing without a config or mise; `cd <root> && mise which <bin> </dev/null 2>/dev/null`; the first line only when it is an absolute path to an executable file), `gates_mise_node_dir <root>`, `gates_mise_pending <root>` (`pending<TAB>tool@version` per "would install" line of both streams; `error<TAB><first line>` when the dry run fails and lists nothing; nothing otherwise); source it from `lib/formatter-dispatch.sh` and `lib/attest.sh` beside them
 
 **Checkpoint**: the helpers exist; nothing calls them yet.
 
@@ -45,10 +45,10 @@ mise resolves, the npm tools on mise's node.
 
 **Independent Test**: quickstart sections 1 and 2.
 
-- [ ] T003 [US1] In `_gates_tool_bin` (`extension/runtime/lib/formatter-dispatch.sh`): order per contracts/resolution.md (npm tools: `node_modules/.bin`, mise, PATH; shellcheck: mise, then the 0.7.0 order); ask mise from `<root>` when it has a config, else from the project root when that has one (`_gates_tool_mise_root`)
-- [ ] T004 [US1] Run prettier and markdownlint-cli2 with mise's node directory first on PATH (a `PATH=` prefix on that command only): in `_gates_check_tool` and in `format_file`'s prettier branch (FR-005, FR-006)
-- [ ] T005 [US1] In `gates_tool_version` (`extension/runtime/lib/attest.sh`): a node linter's `--version` query outside `node_modules` runs with mise's node first on PATH
-- [ ] T006 [US1] Tests in `tests/test-attest.sh` (section 10d): mise's shellcheck runs and is attested over a PATH one; mise is asked from the project root; `.mise.toml` works too; no config means no mise call and the PATH tool; mise without an answer means the PATH tool; `node_modules/.bin/prettier` still beats mise's prettier and runs on mise's node; the post-edit formatter does too; without `node_modules`, mise's prettier with its version; mutation-check each
+- [x] T003 [US1] In `_gates_tool_bin` (`extension/runtime/lib/formatter-dispatch.sh`): order per contracts/resolution.md (npm tools: `node_modules/.bin`, mise, PATH; shellcheck: mise, then the 0.7.0 order); ask mise from `<root>` when it has a config, else from the project root when that has one (`_gates_tool_mise_root`)
+- [x] T004 [US1] Run prettier and markdownlint-cli2 with mise's node directory first on PATH (a `PATH=` prefix on that command only): in `_gates_check_tool` and in `format_file`'s prettier branch (FR-005, FR-006)
+- [x] T005 [US1] In `gates_tool_version` (`extension/runtime/lib/attest.sh`): a node linter's `--version` query outside `node_modules` runs with mise's node first on PATH
+- [x] T006 [US1] Tests in `tests/test-attest.sh` (section 10d): mise's shellcheck runs and is attested over a PATH one; mise is asked from the project root; `.mise.toml` works too; no config means no mise call and the PATH tool; mise without an answer means the PATH tool; `node_modules/.bin/prettier` still beats mise's prettier and runs on mise's node; the post-edit formatter does too; without `node_modules`, mise's prettier with its version; mutation-check each
 
   ```accept
   # verifies: FR-001, FR-002, FR-003, FR-004, FR-007

@@ -18,6 +18,10 @@
 #     `**/` (leading) and `/**` (trailing) so policy conventions like
 #     `**/node_modules/**` match a top-level `node_modules/foo.sh`.
 
+# Tool manager resolution (feature 009): mise, beside this file.
+# shellcheck source=toolmgr.sh disable=SC1091
+[[ -f "$(dirname "${BASH_SOURCE[0]}")/toolmgr.sh" ]] && source "$(dirname "${BASH_SOURCE[0]}")/toolmgr.sh"
+
 find_prettier_root() {
     local file_path="$1"
     local dir
@@ -164,6 +168,10 @@ format_file() {
                 GATES_FORMAT_SKIPPED="prettier not installed (node_modules/.bin or PATH)"
                 return 0
             fi
+            # With mise's node first on PATH, as the gate runs it (FR-006).
+            local ppath="$PATH" pnode
+            pnode="$(_gates_tool_node_dir "${PRETTIER_ROOT:-$(_gates_dispatch_project_root)}")"
+            [[ -n "$pnode" ]] && ppath="$pnode:$PATH"
             # prettier reads .gitignore and silently skips a file it lists.
             # The gate checks a tracked file regardless (#199), so a tracked
             # file is formatted with only .prettierignore applied (#204). An
@@ -174,7 +182,7 @@ format_file() {
                 -- "$(basename "$file_path")" >/dev/null 2>&1; then
                 pargs+=(--ignore-path "$(_gates_dispatch_project_root)/.prettierignore")
             fi
-            _gates_run_tool "$pbin" "${pargs[@]}" "$file_path" || rc=$?
+            PATH="$ppath" _gates_run_tool "$pbin" "${pargs[@]}" "$file_path" || rc=$?
             ;;
         py)
             if command -v ruff >/dev/null 2>&1; then
@@ -332,19 +340,32 @@ _gates_find_files() { # <root> <dir>: files under <dir>, relative to <root>
 
 # Resolve the binary for <tool> under <root>, preferring the project-pinned
 # install so the version is deterministic across the agent, git, and CI
-# boundaries. Order: node_modules/.bin (lockfile-pinned) -> PATH -> none.
-# The exception is shellcheck (#274): the npm "shellcheck" package is a
-# downloader wrapper that fetches whatever release is latest at install
-# time, so package-lock.json pins nothing for it; its pins (mise,
-# .tool-versions, install-shellcheck.sh) describe a PATH install, which
-# wins, and the wrapper runs only when PATH has no other shellcheck. A
-# wrapper on PATH (npm scripts put node_modules/.bin first) is passed over
-# the same way, so the result is then a full path.
+# boundaries. Order: node_modules/.bin (lockfile-pinned) -> mise -> PATH ->
+# none. mise (feature 009, #374) answers only when the project root has a
+# mise.toml or .mise.toml and mise is on PATH: `mise which` names the
+# binary the project's toolchain pins, whatever the shell's PATH holds; no
+# answer leaves the order as it was. The exception is shellcheck (#274):
+# the npm "shellcheck" package is a downloader wrapper that fetches
+# whatever release is latest at install time, so package-lock.json pins
+# nothing for it; mise comes first, then its other pins (.tool-versions,
+# install-shellcheck.sh) describe a PATH install, which wins, and the
+# wrapper runs only when PATH has no other shellcheck. A wrapper on PATH
+# (npm scripts put node_modules/.bin first) is passed over the same way,
+# so the result is then a full path.
 # Deliberately NOT `npx <tool>`: bare npx downloads "latest" (or a stale cached
 # version), which manufactures a tool version and breaks parity. Echoes the
 # binary path, or nothing when the tool is unavailable.
 _gates_tool_bin() { # <binary-name> <root>
     local binname="$1" root="$2" p
+    if [[ "$binname" != shellcheck && -x "$root/node_modules/.bin/$binname" ]]; then
+        printf '%s\n' "$root/node_modules/.bin/$binname"
+        return 0
+    fi
+    p="$(_gates_tool_mise "$binname" "$root")"
+    if [[ -n "$p" ]]; then
+        printf '%s\n' "$p"
+        return 0
+    fi
     if [[ "$binname" == shellcheck ]]; then
         while IFS= read -r p; do
             [[ -z "$p" || "$p" == */node_modules/.bin/shellcheck ]] && continue
@@ -358,6 +379,37 @@ _gates_tool_bin() { # <binary-name> <root>
     elif command -v "$binname" >/dev/null 2>&1; then
         printf '%s\n' "$binname"
     fi
+}
+
+# The directory to ask mise from for <root>: <root> when it has a mise
+# config, else the project root when that has one (the formatter resolves
+# from a sub-package's directory), else nothing.
+_gates_tool_mise_root() { # <root>
+    declare -f gates_mise_config >/dev/null 2>&1 || return 0
+    local proot
+    if [[ -n "$(gates_mise_config "$1")" ]]; then
+        printf '%s\n' "$1"
+        return 0
+    fi
+    proot="$(_gates_dispatch_project_root)"
+    [[ -n "$proot" && -n "$(gates_mise_config "$proot")" ]] && printf '%s\n' "$proot"
+    return 0
+}
+
+_gates_tool_mise() { # <binary-name> <root>: what mise resolves, or nothing
+    local mroot
+    mroot="$(_gates_tool_mise_root "$2")"
+    [[ -n "$mroot" ]] && gates_mise_which "$1" "$mroot"
+    return 0
+}
+
+# The directory of the node mise resolves for <root>, or nothing: the npm
+# tools run with it first on PATH (FR-005).
+_gates_tool_node_dir() { # <root>
+    local p
+    p="$(_gates_tool_mise node "$1")"
+    [[ -n "$p" ]] && printf '%s\n' "${p%/*}"
+    return 0
 }
 
 # The command that installs <binname> for the project at <root>, where the
@@ -443,6 +495,13 @@ _gates_check_tool() { # <tool> <root>
 
     cd "$root" || return 1
 
+    # The npm tools run with mise's node first on PATH (FR-005).
+    local runpath="$PATH" nodedir=""
+    if [[ "$tool" != shellcheck ]]; then
+        nodedir="$(_gates_tool_node_dir "$root")"
+        [[ -n "$nodedir" ]] && runpath="$nodedir:$PATH"
+    fi
+
     # The output is kept so a failure can name its first finding (below).
     local out
     out="$(mktemp 2>/dev/null || mktemp -t gates-check)" || return 1
@@ -453,13 +512,13 @@ _gates_check_tool() { # <tool> <root>
             # explicitly named file it lists, so a tracked file someone
             # put in .gitignore passed unchecked (#199). Untracked ignored
             # files never reach this list; .prettierignore still applies.
-            "$bin" --check --ignore-path .prettierignore "${files[@]}" >"$out" 2>&1 || rc=$?
+            PATH="$runpath" "$bin" --check --ignore-path .prettierignore "${files[@]}" >"$out" 2>&1 || rc=$?
             ;;
         markdownlint)
             # --no-globs: markdownlint-cli2 UNIONS a config file's "globs"
             # with explicit file args, which would sweep in files the policy
             # excludes. The policy's file selection must be authoritative.
-            "$bin" --no-globs "${files[@]}" >"$out" 2>&1 || rc=$?
+            PATH="$runpath" "$bin" --no-globs "${files[@]}" >"$out" 2>&1 || rc=$?
             ;;
         shellcheck)
             "$bin" "${files[@]}" >"$out" 2>&1 || rc=$?

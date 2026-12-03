@@ -14,6 +14,10 @@
 
 # shellcheck disable=SC2034   # library file; vars are consumed by callers
 
+# Tool manager resolution (feature 009): mise, beside this file.
+# shellcheck source=toolmgr.sh disable=SC1091
+[[ -f "$(dirname "${BASH_SOURCE[0]}")/toolmgr.sh" ]] && source "$(dirname "${BASH_SOURCE[0]}")/toolmgr.sh"
+
 # SHA-256 with a portable resolution chain: sha256sum (GNU) -> shasum -a 256
 # (macOS). The policy hash is load-bearing (identity claim), so when neither
 # tool exists this FAILS rather than silently skipping.
@@ -43,7 +47,9 @@ _GATES_VER_VALS=()
 # version-shaped token. <path> is the binary the gate ran, when known: the
 # version is that binary's. The npm "shellcheck" wrapper's package.json
 # carries the wrapper's own version, no shellcheck release (#274), so for
-# that tool the binary is always asked.
+# that tool the binary is always asked. A node linter asked for its version
+# runs as the gate ran it: with mise's node first on PATH when the root's
+# mise config resolves one (feature 009).
 gates_tool_version() { # <binname> <root> [path]
     local bin="${1:-}" root="${2:-}" path="${3:-}"
     [[ -z "$bin" ]] && return 0
@@ -61,7 +67,12 @@ gates_tool_version() { # <binname> <root> [path]
         && -f "$root/node_modules/$bin/package.json" ]]; then
         ver="$(jq -r '.version // empty' "$root/node_modules/$bin/package.json" 2>/dev/null || true)"
     elif command -v "$path" >/dev/null 2>&1; then
-        ver="$("$path" --version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1 || true)"
+        local vpath="$PATH" nodedir=""
+        if [[ "$_GATES_NODE_LINTERS" == *" $bin "* ]] && declare -f gates_mise_node_dir >/dev/null 2>&1; then
+            nodedir="$(gates_mise_node_dir "$root")"
+            [[ -n "$nodedir" ]] && vpath="$nodedir:$PATH"
+        fi
+        ver="$(PATH="$vpath" "$path" --version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1 || true)"
     fi
     _GATES_VER_KEYS+=("$bin")
     _GATES_VER_VALS+=("$ver")
