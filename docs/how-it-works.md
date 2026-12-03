@@ -48,7 +48,8 @@ spec-gates uses four of them:
   recognized as that file. A path whose links it cannot resolve (a loop)
   asks.
 - `PreToolUse(Bash)` → `validate-bash.sh`: refuses destructive commands
-  (`rm` of root, home or a path outside the temp directories, read from
+  (`rm` of root, home, the project root, a `.git` or a path outside the
+  temp directories, read from
   the command without its data: quoted heredoc bodies not fed to a shell,
   literal commit messages and `gh` bodies, redirect targets; a relative
   target counts as the path it resolves to, see "Relative `rm` targets";
@@ -190,12 +191,25 @@ refused when it lies outside the project root, the repository the
 session's working directory is in (a worktree elsewhere) and the temp
 directories. So `cd /var && rm -rf data` and `rm -rf ../../data` are
 refused like `rm -rf /var/data`, while `cd src && rm -rf build` runs.
+A target that resolves to the project root, the top level of the
+session's repository, a directory above either, or a `.git` (a
+directory, or the `.git` file of a linked worktree) is refused as well:
+`rm -rf .`, `rm -rf ../<project>`, `cd .. && rm -rf <project>`,
+`rm -rf ..` from a subdirectory and `rm -rf .git/` delete the project or
+its history. A dot pattern counts as `.git` when it matches an existing one
+(`rm -rf .*` or `rm -rf ../.*` where a `.git` is). Under a `.git`, the
+`objects` and `refs` directories ask; anything else there, such as
+`rm -f .git/index.lock`, runs. In the temp directories all of this is
+allowed.
 After `cd <dir>;` without `&&` both directories count, since the `cd`
 may have failed. A `cd` the hook cannot follow (`cd "$D"`, `cd -`,
 `popd`, a quoted name with a space) makes a later relative target ask.
-The limits: paths are resolved as text, so a symlink is not followed; a
-target that starts with a variable (`rm -rf "$D/x"`) is not resolved;
-and `rm` is read as the command word, behind a wrapper such as `sudo`,
+A target that starts with `$PWD` (the directory the `rm` runs in),
+`$CLAUDE_PROJECT_DIR`, `$HOME` or `$TMPDIR` is resolved like a literal
+path, so `rm -rf "$PWD"` at the project root is refused; one that starts
+with another variable or a command substitution (`rm -rf "$D/x"`,
+`rm -rf "$(mktemp -d)"`) asks. The limits: paths are resolved as text,
+so a symlink is not followed; and `rm` is read as the command word, behind a wrapper such as `sudo`,
 after `find -exec` or `xargs`, and at the start of an `sh -c` or `eval`
 string. Scratch work belongs under `mktemp -d`, where deleting is
 allowed.

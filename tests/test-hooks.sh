@@ -2967,6 +2967,67 @@ for c in 'rm -rf build' 'rm -rf ../../../../../../../../../../../../var/data'; d
 done
 
 echo ""
+echo "=== rm guard: the project root, the repository top level and .git (#388) ==="
+# A target that resolves to the project root, the repository's top
+# level, a directory above either or a .git deletes the project or its
+# history: refused. Under a .git the objects and refs ask; the rest (a
+# stale lock) runs. Temp directories stay exempt. A leading $PWD,
+# $CLAUDE_PROJECT_DIR, $HOME or $TMPDIR resolves; another variable or a
+# command substitution asks.
+# shellcheck disable=SC2016  # literal command text under test
+for c in 'rm -rf .' 'rm -rf ./' 'rm -rf ../proj' 'cd .. && rm -rf proj' 'rm -rf .git' 'rm -rf .git/' \
+    'cd src && rm -rf ..' 'rm -rf vendor/lib/.git' 'cd /tmp/x; rm -rf .git' 'cd src && rm -rf ../.git' \
+    'rm -rf "$PWD"' 'cd src && rm -rf "$PWD/.."' 'rm -rf "$CLAUDE_PROJECT_DIR"' 'rm -rf "${CLAUDE_PROJECT_DIR}/.git"' \
+    'cd /tmp/x && rm -rf "$CLAUDE_PROJECT_DIR/"'; do
+    rp_check "rm of the project root or a .git refused: $c" 2 "$c"
+done
+for c in 'rm -rf ..' 'rm -rf ../.git'; do
+    rp_check "rm of the project root or a .git from a subdirectory refused: $c" 2 "$c" "$RP/proj/src"
+done
+# shellcheck disable=SC2016  # literal command text under test
+for c in 'rm -rf "$D"' 'rm -rf $1' 'rm -rf "${OUT}/build"' 'rm -rf "$(mktemp -d)"' 'cd src && rm -rf "$X"' \
+    'rm -rf `cat list`' 'rm -rf build `pwd`/x' 'cd `mktemp -d` && rm -rf build'; do
+    askcheck "rm of a target that starts with an unknown variable asks: $c" "$(rp_payload "$c")" validate-bash.sh CLAUDE_PROJECT_DIR="$RP/proj"
+done
+check "the refusal names the project root" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh' 2>&1); grep -qF 'on the project root, its repository or a directory above them: ../proj (resolves to $RP/proj)' <<<\"\$out\"" _ "$(rp_payload 'rm -rf ../proj')"
+check "the refusal names the .git" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh' 2>&1); grep -qF \"on a repository's .git: .git/ (resolves to $RP/proj/.git)\" <<<\"\$out\"" _ "$(rp_payload 'rm -rf .git/')"
+# shellcheck disable=SC2016  # literal command text under test
+for c in 'rm -f .git/index.lock' 'rm -f .git/refs/heads/x.lock' 'rm -rf .git/rebase-merge' 'cd src && rm -rf .' \
+    'rm -rf .github' 'rm -rf build/.git.bak' 'rm -rf "$PWD/build"' 'cd src && rm -rf "$PWD"' \
+    'rm -rf "$CLAUDE_PROJECT_DIR/dist"' 'rm -rf $TMPDIR/x' 'rm -rf "${TMPDIR}"/x' 'rm -rf build/$x' \
+    'echo `date` && rm -rf build'; do
+    check "rm under a .git or beside it allowed: $c" 0 bash -c "out=\$(printf '%s' \"\$1\" | HOME=/home/gates-user TMPDIR=/tmp/gates-t CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh') && [[ -z \"\$out\" ]]" _ "$(rp_payload "$c")"
+done
+for c in 'rm -rf .git/objects' 'rm -rf .git/refs/' 'cd .git && rm -rf objects'; do
+    askcheck "rm of a .git's objects or refs asks: $c" "$(rp_payload "$c")" validate-bash.sh CLAUDE_PROJECT_DIR="$RP/proj"
+done
+for c in 'rm -rf .git' 'rm -rf .'; do
+    rp_check "rm of a .git or a directory under a temp root allowed: $c" 0 "$c" /tmp/gates-none
+done
+# This repository from its tests directory: the session's repository
+# top level, a linked worktree's .git file and a dot pattern that
+# matches an existing .git count. Run with the caller's HOME, where git
+# finds its safe.directory setting. A checkout under a temp root is
+# exempt, so the cases need one elsewhere.
+case "$REPO_ROOT" in
+    /tmp/* | /private/tmp/* | /var/folders/* | /private/var/folders/*) top_cases=() ;;
+    *) top_cases=('rm -rf ..' 'rm -rf ../.git' 'rm -rf ../.*' 'rm -rf ../.g?t' 'rm -rf .*') ;;
+esac
+for c in ${top_cases[@]+"${top_cases[@]}"}; do
+    rp_payload "$c" "$REPO_ROOT/tests" >"$WORKDIR/rp-top.json"
+    if [[ "$c" == 'rm -rf .*' ]]; then want=0; else want=2; fi
+    check "rm of the session repository's top level or .git (exit $want): $c" "$want" bash -c "CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh' <'$WORKDIR/rp-top.json'"
+done
+# A project below the repository's top level: a directory between the two
+# is above the project root, inside the repository, and refused.
+if [[ ${#top_cases[@]} -gt 0 ]]; then
+    rp_payload 'rm -rf ..' "$REPO_ROOT/extension/runtime" >"$WORKDIR/rp-up.json"
+    check "rm of a directory above the project root inside the repository refused" 2 bash -c "CLAUDE_PROJECT_DIR='$REPO_ROOT/extension/runtime' '$HOOKS/validate-bash.sh' <'$WORKDIR/rp-up.json'"
+    rp_payload 'rm -rf build' "$REPO_ROOT/extension/runtime" >"$WORKDIR/rp-up.json"
+    check "rm inside that project root still allowed" 0 bash -c "CLAUDE_PROJECT_DIR='$REPO_ROOT/extension/runtime' '$HOOKS/validate-bash.sh' <'$WORKDIR/rp-up.json'"
+fi
+
+echo ""
 echo "=== validate-pr: an unreadable body file says when and where it is read ==="
 # The hook reads the file before the command runs, and a relative path
 # from its own working directory: the refusal says both.

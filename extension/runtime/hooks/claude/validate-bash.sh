@@ -406,7 +406,7 @@ AWK
 }
 
 # Destructive filesystem operations (#68). `rm` must be a whole word (a path
-# prefix such as /bin/rm is fine), so "brainstorm /" does not match. Two
+# prefix such as /bin/rm is fine), so "brainstorm /" does not match. The
 # rules over each rm command segment:
 #   1. root, root wildcard, or home as a complete argument -- always blocked;
 #   2. any other absolute, ~/ or $HOME/ path -- blocked unless under a
@@ -420,8 +420,16 @@ AWK
 #      -rf data` and `rm -rf ../../data` are refused like `rm -rf
 #      /var/data`, while `cd src && rm -rf build` runs. After a `cd` it
 #      cannot follow (`cd "$D"`, `cd -`, popd) a relative target asks. A
-#      target that starts with a variable is not resolved.
-# Both read RMCMD, the command without its data (#218, #205): quoted
+#      target that starts with $HOME, $TMPDIR, $CLAUDE_PROJECT_DIR or $PWD
+#      is resolved like a literal path; one that starts with another
+#      variable or a command substitution asks;
+#   4. a target that resolves to the project root, the top level of the
+#      repository the session is in, a directory above either, or a .git
+#      (#388) -- blocked
+#      outside the temp roots, so `rm -rf .`, `cd .. && rm -rf <project>`
+#      and `rm -rf .git` are refused; the objects or refs of a .git ask,
+#      and anything else under a .git (`rm -f .git/index.lock`) runs.
+# All read RMCMD, the command without its data (#218, #205): quoted
 # heredoc bodies, literal commit messages and gh bodies are left out, a
 # backtick ends a segment, and a redirect target (`grep -n rm x >
 # /dev/null`, `rm -f x 2>/dev/null`) is not an rm argument.
@@ -512,7 +520,7 @@ rm_rel_awk() {
         if (substr(t, 1, 2) == "~/" && home != "") t = home substr(t, 2)
         t = lead(t, "HOME", home); t = lead(t, "TMPDIR", tmp)
         t = lead(t, "CLAUDE_PROJECT_DIR", root); t = lead(t, "PWD", d == "?" ? "" : d)
-        if (t == "-" || t ~ /[]$`*?[{}~]/ || index(t, "\\")) return "?"
+        if (t == "-" || t ~ /[]$`*?[{}~]/ || index(t, "\\") || index(t, "\010")) return "?"
         if (substr(t, 1, 1) == "/") return norm(t)
         return d == "?" ? "?" : norm(d "/" t)
     }
@@ -526,6 +534,11 @@ rm_rel_awk() {
     }
     { s = s (NR > 1 ? "\n" : "") $0 }
     END {
+        # An opening backtick leaves a mark word (\010) where its command
+        # substitution stands, so an rm target that is one asks; past a
+        # thousand backticks the marks are left out.
+        nb = split(s, B, "`")
+        if (nb > 1 && nb < 1000) { s = B[1]; for (k = 2; k <= nb; k++) s = s (k % 2 ? "`" : " \010 `") B[k] }
         # One segment per line, its first character the separator before
         # it: \001 for &&, \003 and \004 for ( and ), \002 for the rest.
         gsub(/\n/, "\n\002", s); gsub(/&&/, "\n\001", s); gsub(/\|\||[;&|`]/, "\n\002", s)
@@ -580,12 +593,23 @@ rm_rel_awk() {
                     dd = 0
                     for (; i <= nw; i++) {
                         t = uq(w[i])
+                        if (t == "\010") { printf "V\t%s\n", "`...`"; continue }
                         if (t ~ /[<>]/) { if (t ~ /^[0-9&]*[<>][<>|]*$/) i++; continue }
                         if (!dd && t == "--") { dd = 1; continue }
-                        if (t == "" || (!dd && t ~ /^-/) || t ~ /^[\/~$]/) continue
+                        if (t == "" || (!dd && t ~ /^-/) || t ~ /^[\/~]/) continue
                         for (k = 1; k <= nd; k++) {
-                            if (D[k] == "?") printf "U\t%s\n", t
-                            else printf "R\t%s\t%s\n", norm(D[k] "/" t), t
+                            # A leading $HOME, $TMPDIR, $CLAUDE_PROJECT_DIR
+                            # or $PWD is known; another variable or a
+                            # command substitution is not.
+                            v = t
+                            if (substr(t, 1, 1) == "$") {
+                                v = lead(lead(lead(t, "HOME", home), "TMPDIR", tmp), "CLAUDE_PROJECT_DIR", root)
+                                v = lead(v, "PWD", D[k] == "?" ? "" : D[k])
+                                if (substr(v, 1, 1) == "$") { printf "V\t%s\n", t; continue }
+                            }
+                            if (substr(v, 1, 1) == "/") printf "R\t%s\t%s\n", norm(v), t
+                            else if (D[k] == "?") printf "U\t%s\n", t
+                            else printf "R\t%s\t%s\n", norm(D[k] "/" v), t
                         }
                     }
                     break
@@ -601,24 +625,32 @@ rm_rel_awk() {
     }
 AWK
 }
-# rm_inside <path>: 0 when the resolved <path> lies in the project (the
-# root itself included, as `rm -rf .` there is a relative delete), in the
-# repository the session's cwd is in (a worktree outside the project
-# root), or under a temp root.
-_rm_wt=""
-_rm_wt_done=0
-rm_inside() {
+# rm_temp <path>: 0 when the resolved <path> lies under a temp root.
+rm_temp() {
     local p="$1" r
     case "$p" in
         /tmp/?* | /private/tmp/?* | /var/folders/?* | /private/var/folders/?*) return 0 ;;
     esac
     r="${TMPDIR:-}"
     r="${r%/}"
-    [[ -n "$r" && "$r" == /?* && "$p" == "$r"/?* ]] && return 0
-    if [[ "$_rm_wt_done" -eq 0 ]]; then
-        _rm_wt_done=1
-        _rm_wt="$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null)" || _rm_wt=""
-    fi
+    [[ -n "$r" && "$r" == /?* && "$p" == "$r"/?* ]]
+}
+# The top level of the repository the session's cwd is in, once.
+_rm_wt=""
+_rm_wt_done=0
+rm_wt_init() {
+    [[ "$_rm_wt_done" -eq 0 ]] || return 0
+    _rm_wt_done=1
+    _rm_wt="$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null)" || _rm_wt=""
+}
+# rm_inside <path>: 0 when the resolved <path> lies in the project (the
+# root itself included; rm_guarded tells it apart), in the repository the
+# session's cwd is in (a worktree outside the project root), or under a
+# temp root.
+rm_inside() {
+    local p="$1" r
+    rm_temp "$p" && return 0
+    rm_wt_init
     for r in "$LROOT" "$LREAL" "$_rm_wt"; do
         r="${r%/}"
         [[ -n "$r" ]] || continue
@@ -626,7 +658,47 @@ rm_inside() {
     done
     return 1
 }
+# rm_guarded <path>: sets RM_KIND to what deleting the resolved <path>
+# would destroy (#388): "top" for the project root or the top level of
+# the repository the session is in, or a directory above either, "git"
+# for a .git (the directory, or
+# the file of a linked worktree), "hist" for the objects or refs
+# directory of a .git, "" for anything else and anything under a temp
+# root. A last component that is a dot pattern (.*, .g*) counts as .git
+# when it matches .git and a .git is there.
+RM_KIND=""
+rm_guarded() {
+    # <path> is normalized (no trailing slash). Suffix matches only: a
+    # ${p##*/} is quadratic in bash 3.2 on a long path (#231).
+    local p="$1" r b
+    RM_KIND=""
+    rm_temp "$p" && return 0
+    rm_wt_init
+    [[ "$p" == / ]] && RM_KIND=top && return 0
+    for r in "$LROOT" "$LREAL" "$_rm_wt"; do
+        r="${r%/}"
+        [[ -n "$r" ]] || continue
+        [[ "$p" == "$r" || "$r" == "$p"/* ]] && RM_KIND=top && return 0
+    done
+    case "$p" in
+        */.git) RM_KIND=git ;;
+        */.git/objects | */.git/refs) RM_KIND=hist ;;
+        *)
+            # A pattern in the last component; a path longer than PATH_MAX
+            # names nothing.
+            [[ ${#p} -le 4096 && "$p" == */.*[*?[]* ]] || return 0
+            b="${p##*/}"
+            # shellcheck disable=SC2053  # $b is a pattern on purpose
+            case "$b" in
+                .*[*?[]*) [[ .git == $b && -e "${p%/*}/.git" ]] && RM_KIND=git ;;
+            esac
+            ;;
+    esac
+    return 0
+}
 RM_UNKNOWN=""
+RM_HIST=""
+RM_VAR=""
 if [[ -z "$BLOCKED" ]] && grep -qE '(^|[^[:alnum:]_.-])rm[[:space:]]' <<<"$RMCMD"; then
     # From the cwd's real path when it resolves: rm_inside knows the
     # project root by both spellings (/tmp and /private/tmp).
@@ -635,9 +707,17 @@ if [[ -z "$BLOCKED" ]] && grep -qE '(^|[^[:alnum:]_.-])rm[[:space:]]' <<<"$RMCMD
     while IFS=$'\t' read -r _k _p _a; do
         case "$_k" in
             U) [[ -n "$RM_UNKNOWN" ]] || RM_UNKNOWN="$_p" ;;
+            V) [[ -n "$RM_VAR" ]] || RM_VAR="$_p" ;;
             R)
+                [[ -z "$_rm_hit" ]] || continue
+                rm_guarded "$_p"
+                case "$RM_KIND" in
+                    top) _rm_hit="the project root, its repository or a directory above them: $_a (resolves to $_p)" ;;
+                    git) _rm_hit="a repository's .git: $_a (resolves to $_p)" ;;
+                    hist) [[ -n "$RM_HIST" ]] || RM_HIST="$_a (resolves to $_p)" ;;
+                esac
                 if [[ -z "$_rm_hit" ]] && ! rm_inside "$_p"; then
-                    _rm_hit="$_a (resolves to $_p)"
+                    _rm_hit="a path outside the project and the temp directories: $_a (resolves to $_p)"
                 fi
                 ;;
         esac
@@ -646,7 +726,7 @@ if [[ -z "$BLOCKED" ]] && grep -qE '(^|[^[:alnum:]_.-])rm[[:space:]]' <<<"$RMCMD
     done < <(RM_CWD="$_rm_cwd" RM_HOME="${HOME:-}" RM_ROOT="$LROOT" RM_TMP="${TMPDIR:-/tmp/TMPDIR}" \
         awk "$(rm_rel_awk)" <<<"$RMCMD")
     if [[ -n "$_rm_hit" ]]; then
-        BLOCKED="Destructive rm command on a path outside the project and the temp directories: $_rm_hit"
+        BLOCKED="Destructive rm command on $_rm_hit"
     fi
 fi
 
@@ -731,6 +811,12 @@ ASK=""
 defer_ask() { [[ -n "$ASK" ]] || ASK="$1"; }
 if [[ -n "$RM_UNKNOWN" ]]; then
     defer_ask "this rm names the relative path $RM_UNKNOWN after a cd this check cannot follow, so it cannot tell whether the path is outside the project and the temp directories; confirm it"
+fi
+if [[ -n "$RM_VAR" ]]; then
+    defer_ask "this rm names $RM_VAR, a path that starts with a variable or command substitution this check cannot resolve, so it cannot tell whether the path is the project, a .git or outside the project and the temp directories; confirm it"
+fi
+if [[ -n "$RM_HIST" ]]; then
+    defer_ask "this rm deletes $RM_HIST, the objects or refs of a repository, which hold its history; confirm it"
 fi
 
 # Bulk staging (#71): with policy git.block_bulk_staging on, refuse a
