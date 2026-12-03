@@ -2335,6 +2335,113 @@ else
     defer_ask "lib/secrets.sh cannot load, so this command cannot be checked for secret files; run /speckit.gates.doctor"
 fi
 
+# Container mounts (#379): the host side of a bind mount of `docker`,
+# `podman` or `docker-compose` run or create (`-v`/`--volume
+# <host>:<container>[:opts]`, `--mount type=bind,source=<host>`, also
+# `docker compose run -v` and `docker container run`) is what the
+# container can read, whatever the container path or :ro says. A key
+# file there asks; a sensitive directory, or a path in one, is refused.
+# A named volume (no slash) is no host path. The words after the image
+# are read too: a stray `-v` in the container's own command can only add
+# a question or a refusal.
+mounts_awk() {
+    cat <<'AWK'
+    function uq(w) { gsub(/["']/, "", w); return w }
+    function base(w,    n, p) { n = split(w, p, "/"); return n ? p[n] : "" }
+    # The host side of a -v value; "" for a named or anonymous volume.
+    function vhost(v,    n, P) {
+        n = split(v, P, ":")
+        if (n < 2 || P[1] == "") return ""
+        return (P[1] ~ /\// || P[1] ~ /^[.~$]/) ? P[1] : ""
+    }
+    # The source of a --mount value of type bind (or one that names a path).
+    function mhost(v,    n, F, k, typ, src) {
+        n = split(v, F, ","); typ = ""; src = ""
+        for (k = 1; k <= n; k++) {
+            if (F[k] ~ /^type=/) typ = substr(F[k], 6)
+            else if (F[k] ~ /^(source|src)=/) src = substr(F[k], index(F[k], "=") + 1)
+        }
+        if (src == "" || typ == "volume" || typ == "tmpfs") return ""
+        return (typ == "bind" || src ~ /\// || src ~ /^[.~$]/) ? src : ""
+    }
+    BEGIN { WRAP = "^(sudo|doas|env|command|exec|nohup|nice|time|timeout|builtin|then|do|else|elif|if|while|until|!)$" }
+    { s = s (NR > 1 ? "\n" : "") $0 }
+    END {
+        gsub(/&&|\|\||[;&|`()]/, "\n", s)
+        ns = split(s, seg, "\n")
+        for (x = 1; x <= ns; x++) {
+            nw = split(seg[x], w, /[ \t]+/)
+            for (i = 1; i <= nw; i++) {
+                t = uq(w[i])
+                if (t == "" || t ~ WRAP || t ~ /^[A-Za-z_][A-Za-z0-9_]*=/ || t ~ /^-/) continue
+                break
+            }
+            if (i > nw) continue
+            c = base(uq(w[i])); i++
+            if (c != "docker" && c != "podman" && c != "docker-compose") continue
+            on = 0
+            for (; i <= nw; i++) {
+                t = uq(w[i])
+                if (t == "run" || t == "create") { on = 1; i++; break }
+                if (t == "container" || t == "compose") continue
+                if (t ~ /^-/) {
+                    if (t ~ /^(-H|--host|--context|--config|-f|--file|-p|--project-name|--project-directory|--env-file|--profile|-l|--log-level)$/) i++
+                    continue
+                }
+                break
+            }
+            if (!on) continue
+            for (; i <= nw; i++) {
+                t = uq(w[i]); v = ""; m = 0
+                if (t == "--volume" || t ~ /^-[A-Za-z]*v$/) v = uq(w[++i])
+                else if (t ~ /^(-v|--volume)=/) v = substr(t, index(t, "=") + 1)
+                else if (t == "--mount") { v = uq(w[++i]); m = 1 }
+                else if (t ~ /^--mount=/) { v = substr(t, 9); m = 1 }
+                else continue
+                h = m ? mhost(v) : vhost(v)
+                if (h != "") printf "%s\t%s\n", h, v
+            }
+        }
+    }
+AWK
+}
+case "$RMCMD" in
+    *docker* | *podman*)
+        _mhit=""
+        _mask=""
+        while IFS=$'\t' read -r _h _v; do
+            if [[ "$_h" == "$PF "* ]]; then
+                parse_failed "${_h#"$PF "}"
+                continue
+            fi
+            [[ -n "$_h" ]] || continue
+            # The sensitive directories by text, as gates_forbidden_path
+            # reads them; a key file through the secret-name rules.
+            case "/$_h" in
+                */.ssh | */.ssh/* | */.gnupg | */.gnupg/* | */.aws | */.aws/* | */.gcloud | */.gcloud/*)
+                    _mhit="$_h (in $_v)"
+                    break
+                    ;;
+            esac
+            if [[ -z "$_mask" ]]; then
+                if [[ "$SECRETS_LIB" == ok ]]; then
+                    gates_forbidden_path "$_h" && _mask="$_h (${GATES_FORBIDDEN_WHAT:-a forbidden name})"
+                else
+                    gates_core_secret "$_h" && _mask="$_h"
+                fi
+            fi
+        done < <(pawk mounts "$(mounts_awk)" <<<"$RMCMD" || printf '%s %s %s\n' "$PF" mounts "$?")
+        if [[ -n "$_mhit" ]]; then
+            echo "BLOCKED: Container mount of a sensitive directory: $_mhit" >&2
+            echo "Command: $COMMAND" >&2
+            exit 2
+        fi
+        if [[ -n "$_mask" ]]; then
+            defer_ask "this command mounts the secret file $_mask into a container, which can read it whatever the container path or :ro says; confirm it does not expose a credential"
+        fi
+        ;;
+esac
+
 if [[ -n "$PARSE_FAIL" ]]; then
     ASK="validate-bash could not parse this command for its ${PARSE_FAIL% *} check (exit ${PARSE_FAIL##* }), so that check did not run; confirm it${ASK:+; also: $ASK}"
 fi

@@ -263,8 +263,16 @@ comment, puts a variable or an option it does not know before the key
 variable, a glob or a brace (`-i $HOME/.ssh/k.pem`, `-i *.pem`; `~/` is
 fine), or gives the key another way (`-o "IdentityFile k.pem"`,
 `curl --cert=...`, `curl --cacert ca.crt`, anything after curl's `--`).
-Docker commands are judged as before: `docker run -v ./app.key:/run/app.key`
-asks. Without `lib/secrets.sh` the hook asks about every command.
+A container mount is judged by its host side, the file the container
+can read, whatever the container path or `:ro` says (#379): for
+`docker`, `podman` or `docker-compose` `run` or `create` (also
+`docker compose run` and `docker container run`), the host side of
+`-v`/`--volume <host>:<container>[:opts]` and the source of
+`--mount type=bind,source=<host>` asks when it is a key file
+(`docker run -v ~/k.pem:/k:ro`), and is refused when it is `~/.ssh`,
+`~/.gnupg`, `~/.aws` or `~/.gcloud` or a path in one. A named volume
+(`-v data:/var/lib/data`) is no host path. Without `lib/secrets.sh` the
+hook asks about every command, and still refuses those directories.
 
 Three setups name no key on the command line and so never ask:
 
@@ -273,7 +281,8 @@ Three setups name no key on the command line and so never ask:
   `scp out.tar build-box:/tmp/`;
 - a compose file: declare the bind mount of a key or licence file in
   `compose.yaml` (`volumes: ["./keys/app.key:/run/app.key:ro"]`) and run
-  `docker compose up -d`, instead of `docker run -v <key>:<path>`;
+  `docker compose up -d`, instead of `docker run -v <key>:<path>`, which
+  asks even read-only;
 - fixtures that are not secrets: name them `*.example`, `*.sample` or
   `*.template` (`server.key.example`), which every boundary allows.
 
