@@ -28,6 +28,11 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   answer for resolves as before. No policy key is added; a project that
   ran the walk under `mise exec --` in a custom command can return to the
   built-in walk.
+- A container bind mount of a key file asks again, read-only included
+  (`docker run -v ~/k.pem:/k:ro`), and a mount of `~/.ssh`, `~/.gnupg`,
+  `~/.aws` or `~/.gcloud` (or a path in one) is refused (#379). Declare
+  key and licence mounts in `compose.yaml` and run `docker compose up`
+  to keep them prompt-free.
 
 ### Added
 
@@ -133,6 +138,13 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   substitution or behind `|| true`, an awk error left the check with
   nothing to read and the command ran (also in 0.7.0). Each such parse
   step now asks when it fails, naming the step.
+- **Container mounts are judged by their host side** (#379). The
+  secret-file check read `-v <host>:<container>` as one word, whose last
+  part is the container path, so `docker run -v ~/k.pem:/k:ro img` and
+  a read-only mount of `~/.ssh` ran. The host side of
+  `-v`/`--volume` and the source of `--mount type=bind` of `docker`,
+  `podman` and `docker-compose` `run` and `create` now ask for a key file
+  and are refused for a sensitive directory.
 
 ## 0.7.0 — 2026-12-03
 
