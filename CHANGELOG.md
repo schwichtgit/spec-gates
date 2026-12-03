@@ -106,6 +106,16 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   `<Word>-by:` line and any no-reply address that names a configured term
   or the standalone product name. A plain term in code still passes, and
   `git.ai_branding.allow_phrases` exempts all three forms.
+- **`rm` of the project root or a `.git` is refused** (#388, found
+  downstream). `rm -rf .`, `rm -rf ../<project>`,
+  `cd .. && rm -rf <project>`, `rm -rf .git` and `rm -rf "$PWD"` ran. A
+  target that resolves to the project root, the session repository's top
+  level, a directory above either, or a `.git` is now refused outside
+  the temp directories; the `objects` and `refs` of a `.git` ask, and
+  other paths under it (`rm -f .git/index.lock`) still run. A target
+  that starts with `$PWD`, `$CLAUDE_PROJECT_DIR`, `$HOME` or `$TMPDIR` is
+  resolved; one that starts with another variable or a command
+  substitution now asks instead of passing.
 
 ## 0.7.0 — 2026-12-03
 
