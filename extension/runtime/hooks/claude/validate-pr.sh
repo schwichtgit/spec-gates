@@ -489,7 +489,12 @@ run_local_rules() {
     fi
     # shellcheck source=/dev/null disable=SC1090
     source "$llib"
-    GATES_LOCAL_STDIN="$INPUT" gates_run_local "$PROJECT_ROOT" validate-pr || refuse "$GATES_LOCAL_MSG"
+    local local_rc=0
+    GATES_LOCAL_STDIN="$INPUT" gates_run_local "$PROJECT_ROOT" validate-pr || local_rc=$?
+    # 2: no rule refused, but one gave no result in time. A question, not
+    # a refusal (the time says nothing on a loaded machine).
+    [[ "$local_rc" -ne 2 ]] || ask "$GATES_LOCAL_MSG"
+    [[ "$local_rc" -eq 0 ]] || refuse "$GATES_LOCAL_MSG"
 }
 
 PARTS=$(pr_parts "$COMMAND")

@@ -75,7 +75,7 @@ its own gate in the text report, `--json` and the attestation
   grep -q '^  \[pass\] ok$' <<<"$out"
   grep -q '^  \[fail\] bad -- bad gate failed$' <<<"$out"
   grep -q '^  \[warn\] soft' <<<"$out"
-  grep -q '^  \[fail\] slow -- timeout after 2s' <<<"$out"
+  grep -q '^  \[inconclusive\] slow -- inconclusive: no result after 2s (wall)' <<<"$out"
   grep -q '^  \[fail\] gone' <<<"$out"
   tail -n 1 "$d/.specify/gates/attestations.jsonl" | jq -e '[.gates[].name] | index("ok") and index("bad") and index("soft") and index("slow") and index("gone")' >/dev/null
   ```

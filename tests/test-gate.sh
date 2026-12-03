@@ -907,26 +907,57 @@ expect "the summary joins the first and the last non-empty line (#296)" \
 expect "a single output line is not repeated (#296)" \
     "$(grep -c '^  \[fail\] one -- only-line-296$' <<<"$OUT" || true)" 1
 
+# A project gate's timeout_s is a wall-clock limit, and no verdict depends
+# on it: a gate with no result by then is stopped and inconclusive,
+# whatever its severity, never failed. The run is then not green (exit 3)
+# and not failed. A hang is a read on a FIFO nobody writes. The gate gets
+# no CPU limit (a daemon it starts would inherit one).
 PG="$WORKDIR/pg-timeout"
-project "$PG" '{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error",
-    "gates": { "slow": { "command": "echo SLOW-OUTPUT; sleep 30", "timeout_s": 2, "severity": "warning" } } } } }'
-T0="$(date +%s)"
+PGH="$WORKDIR/pg-hang.fifo"
+mkfifo "$PGH"
+# This run also shows the gate's output and pid file, so its limit is 5 s:
+# a loaded machine does not reach it before the command has started.
+project "$PG" "{ \"hooks\": { \"verify-quality\": { \"orchestrator\": \"none\", \"severity\": \"error\",
+    \"gates\": { \"hung\": { \"command\": \"echo HUNG-OUTPUT; echo \$\$ >'$WORKDIR/pg-hang.pid'; read x <'$PGH'\", \"timeout_s\": 5, \"severity\": \"warning\" },
+                 \"nolimit\": { \"command\": \"test \\\"\$(ulimit -St)\\\" = '$(ulimit -St)' && test \\\"\$(ulimit -Sc)\\\" = '$(ulimit -Sc)'\" } } } } }"
 OUT="$(pg_run "$PG" --boundary ci)"
-T1="$(date +%s)"
-expect_has "a timed-out gate fails, whatever its severity (exit 2)" "$OUT" "EXIT=2"
-expect_has "the summary names the limit" "$OUT" "  [fail] slow -- timeout after 2s"
-TOTAL=$((TOTAL + 1))
-if [[ $((T1 - T0)) -le 6 ]]; then
-    echo "PASS: a 2 s limit on sleep 30 ends the run within 6 s"
-    PASS=$((PASS + 1))
-else
-    echo "FAIL: the timed-out run took $((T1 - T0))s"
-    FAIL=$((FAIL + 1))
-fi
-# The policy-wide default applies to a gate without timeout_s.
-project "$PG" '{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error", "gate_timeout_s": 1,
-    "gates": { "slow": { "command": "sleep 30" } } } } }'
-expect_has "gate_timeout_s is the default limit" "$(pg_run "$PG" --boundary ci)" "  [fail] slow -- timeout after 1s"
+expect_has "a hung gate is not green: exit 3" "$OUT" "EXIT=3"
+expect_has "the gate is inconclusive, with its limit" "$OUT" "  [inconclusive] hung -- inconclusive: no result after 5s (wall)"
+expect_has "the summary line counts it apart from failures" "$OUT" "gates: boundary=ci failed=0 warnings=0 inconclusive=1"
+expect_has "its output is kept and, at ci, shown like a failure's" "$OUT" "    | HUNG-OUTPUT"
+expect_has "the parity gate counts it as run" "$OUT" "  [pass] parity"
+expect_has "a project gate runs without a CPU or core limit of ours" "$OUT" "  [pass] nolimit"
+expect "nothing is reported as failed" "$(grep -c '\[fail\]' <<<"$OUT" || true)" 0
+expect "the hung gate's process is stopped" \
+    "$(kill -0 "$(cat "$WORKDIR/pg-hang.pid")" 2>/dev/null && echo alive || echo stopped)" stopped
+expect "attestation: exit 3, result inconclusive, the limit as reason" \
+    "$(pg_att "$PG" '[.exit, (.gates[] | select(.name == "hung") | .result, (.reason | test("^inconclusive: no result after 5s \\(wall\\)( at load [0-9.]+)?$")))]')" \
+    '[3,"inconclusive",true]'
+# The policy-wide default applies to a gate without timeout_s. Only the
+# hang is asserted from here on, so the limit is 1 s.
+project "$PG" "{ \"hooks\": { \"verify-quality\": { \"orchestrator\": \"none\", \"severity\": \"error\", \"gate_timeout_s\": 1,
+    \"gates\": { \"hung\": { \"command\": \"read x <'$PGH'\" } } } } }"
+expect_has "gate_timeout_s is the default limit" "$(pg_run "$PG" --boundary ci)" "  [inconclusive] hung -- inconclusive: no result after 1s (wall)"
+expect "--json: inconclusive is counted apart" \
+    "$(CLAUDE_PROJECT_DIR="$PG" bash "$PG/.specify/gates/verify.sh" --boundary ci --json 2>/dev/null \
+        | jq -c '[.failed, .warnings, .inconclusive, (.gates[] | select(.name == "hung") | .status)]')" '[0,0,1,"inconclusive"]'
+PGTL="$WORKDIR/pg-hang.tl"
+GATES_TIMELINE="$PGTL" GATES_PROGRESS="$PGTL.progress" pg_run "$PG" --boundary ci >/dev/null
+expect "timeline and progress name the result" \
+    "$(grep -c "^hung	ci	[0-9]*	[0-9]*	inconclusive	inconclusive: no result after 1s (wall)" "$PGTL" || true):$(grep -c -E 'end hung inconclusive [0-9]+s$' "$PGTL.progress" || true)" "1:1"
+# A failing gate next to it wins: exit 2, and both are named.
+project "$PG" "{ \"hooks\": { \"verify-quality\": { \"orchestrator\": \"none\", \"severity\": \"error\",
+    \"gates\": { \"bad\": { \"command\": \"exit 1\" }, \"hung\": { \"command\": \"read x <'$PGH'\", \"timeout_s\": 1 } } } } }"
+OUT="$(pg_run "$PG" --boundary ci)"
+expect_has "a failed gate next to an inconclusive one fails the run" "$OUT" "EXIT=2"
+expect_has "the summary line names both counts" "$OUT" "gates: boundary=ci failed=1 warnings=0 inconclusive=1"
+# A command that exits 3 by itself is an ordinary failure: any command can
+# exit 3, so it is not read as a nested run's "inconclusive".
+project "$PG" '{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error",
+    "gates": { "three": { "command": "exit 3" } } } } }'
+OUT="$(pg_run "$PG" --boundary ci)"
+expect_has "a gate command that exits 3 fails like any non-zero exit" "$OUT" "  [fail] three"
+expect_has "and the run exits 2" "$OUT" "EXIT=2"
 
 PG="$WORKDIR/pg-missing"
 project "$PG" '{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error",
@@ -1201,6 +1232,12 @@ watched 10 "$WO" sh -c 'echo to-stdout; echo to-stderr >&2' >/dev/null
 expect "stdout and stderr go to the file" "$(tr '\n' ' ' <"$WO")" "to-stdout to-stderr "
 expect "stdin is /dev/null" "$(echo piped | watched 10 "$WO" cat >/dev/null; wc -c <"$WO" | tr -d ' ')" 0
 expect "a command exiting 124 by itself is not a timeout" "$(watched 10 "$WO" sh -c 'exit 124' | cut -d'|' -f1,2)" "124|"
+# A shell traced through descriptor 6, as bashcov sets it up, keeps its
+# trace out of the status FIFO: the limit still stops the command. Without
+# the move the first trace line was read as the status, and the watcher
+# waited for the whole command. bash 3.2 has no BASH_XTRACEFD.
+W="$(exec 6>/dev/null; BASH_XTRACEFD=6; set -x; watched 2 "$WO" sleep 20 2>/dev/null)"
+expect "a trace on descriptor 6 does not hide the time limit" "${W%%|*}" 124
 W="$(watched 2 "$WO" sleep 30)"
 expect "sleep 30 under a 2 s limit returns 124" "${W%%|*}" 124
 expect_detail="$(cut -d'|' -f2 <<<"$W")"

@@ -163,7 +163,10 @@ permission mode. The hooks ask:
 - in any state they cannot evaluate.
 
 A project rule in `hooks.local.d` runs before any of these questions, so
-its refusal wins. The hooks never silently allow. Without jq, or for input
+its refusal wins. A rule that gives no result within its time limit
+(`GATES_LOCAL_TIMEOUT`, 10 seconds) is one more question, naming the rule,
+never a refusal at the agent boundary; a commit is refused for it, worded
+`INCONCLUSIVE`. The hooks never silently allow. Without jq, or for input
 that is not valid JSON, they read the field in a raw mode that keeps every
 built-in block rule and still checks `policy.json`, the constitution and
 the project's rules. It reads `protected_files.extra` when it is a list of
@@ -786,10 +789,19 @@ They run after the orchestrator's gates, in key order, each as
 the text report, `--json` and the attestation. `severity` (`error`,
 `warning`, `info`; default `error`) maps a non-zero exit as for any
 gate, and the failure summary follows the rules below. Each runs under a
-time limit: its `timeout_s`, else `gate_timeout_s`, else 600 seconds. A
-gate over its limit fails with `timeout after <n>s at load <x>`, and its
+time limit: its `timeout_s`, else `gate_timeout_s`, else 600 seconds of
+wall-clock time. No verdict depends on it: a gate with no result by then
+is `inconclusive`, never failed, whatever its severity, with
+`inconclusive: no result after <n>s (wall) at load <x>`, and its
 process group is stopped (TERM, a two-second grace, KILL); a process
-that leaves the group (a new session, a double fork) is not tracked. A
+that leaves the group (a new session, a double fork) is not tracked.
+An inconclusive gate has not passed either: the run exits `3`, the Stop
+hook lets the agent stop and warns, naming the gate, and pre-commit and
+CI refuse it. Unlike an accept block, a project gate gets no CPU limit: a
+build daemon it starts would inherit the limit and die of it later,
+outside any gate. A gate command that itself exits `3` (a nested
+`verify.sh` with an inconclusive gate, say) is an ordinary non-zero exit
+and maps through the severity: any command can exit 3. A
 command that cannot start (exit 126 or 127) fails with `command not
 found or not executable`. Project gates are not read-only by contract,
 unlike accept blocks: a gate may write files (a coverage report, a
@@ -840,7 +852,14 @@ directories (a sandbox, a fixture) are unaffected. A gate that runs
 `git commit` in its own project, and so triggers the pre-commit gate
 run, is refused the same way.
 
-Exit codes: `0` green, `1` internal error, `2` gate failure. `--json`
+Exit codes: `0` green, `1` internal error, `2` gate failure, `3` no
+failure but at least one gate inconclusive (a project gate stopped at
+its time limit, an accept block stopped by its hang guard): not green. The Stop hook allows the
+stop on `3` with a warning that names what gave no result; pre-commit
+and CI refuse it like any non-zero exit, and the report, the summary
+line (`inconclusive=N`), `--json` (`"inconclusive": N`, gate status
+`inconclusive`), the timeline and the attestation (`exit: 3`, result
+`inconclusive`) keep it apart from a failure. `--json`
 emits a single machine-readable object for workflow steps and CI.
 
 **A failing step names its own failure.** A failing or warning tool,
@@ -882,7 +901,7 @@ of `*`), and the attestation still carries no tool output.
 a `gates: output of <gate>` line. Its output then passes through `tee`,
 so a background process a gate command leaves running keeps the gate
 open until that process exits (for a project gate, at most its time
-limit, after which the gate fails as a timeout).
+limit, after which the gate is inconclusive).
 
 **Output and secrets.** The forge masks registered secrets in the job
 log, never in a file: an uploaded artifact holds the output as written,
@@ -1114,11 +1133,8 @@ tool gates and before `parity`:
    has exited: SIGPIPE, which the failure names next to `exit 141`.
    `out="$(cmd 2>&1)"; grep -q pat <<<"$out"` avoids it, and doctor
    recommends that form for each such pipe. Output is captured (shown only on
-   failure), with a per-block watchdog (`spec.timeout_s`, default 30s) that stops the
-   block's whole process group (the failure reads
-   `timeout after <N>s at load <1-minute load average>`, the load from
-   `/proc/loadavg`, `sysctl vm.loadavg` or `uptime` where one can be read,
-   so a slow block on a loaded machine is not mistaken for a hang), and
+   failure), with a per-block CPU budget (`spec.timeout_s`, default 30
+   CPU seconds) and a wall-clock hang guard, and
    snapshots around each block:
    `git status` plus a content hash of every dirty or untracked file, git
    config in every scope, the hooks directory git uses, the files in
@@ -1164,13 +1180,42 @@ tool gates and before `parity`:
    project, or commits in another worktree, is not caught either (one
    inside the project shows up as an untracked directory).
 
+   A pass or fail does not depend on how loaded the machine is. The
+   block's shell runs under `ulimit -t <spec.timeout_s>`, so the kernel
+   counts the CPU time the block uses: waiting, or being kept waiting by
+   other work, costs none. A block over the budget ends with status 152
+   (SIGXCPU) and fails with `used more than <N>s of CPU time`; so does a
+   block whose child was stopped that way, unless the block handles the
+   child's status, in which case its own exit decides and the output
+   shows the shell's report. The budget is per process, not per block: a
+   block that starts four processes using a second each passes under a
+   budget of two, and the threads of one process share one budget. Wall
+   clock time is only the hang guard, ten times the budget and at least
+   300 seconds: a block with no result by then has its whole process
+   group stopped and is `inconclusive`
+   (`inconclusive: no result after <G>s (wall) at load <L>`, the
+   1-minute load average from `/proc/loadavg`, `sysctl vm.loadavg` or
+   `uptime` where one can be read), which is neither a pass nor a
+   failure. With no failed block the feature's outcome is
+   `enforced-inconclusive` and the `spec` gate is `inconclusive` (at
+   `spec.severity: warning` it warns, as a failure would): the Stop hook
+   lets the agent stop with a warning naming the criterion, a commit is
+   refused and the CI job is red. A limit of the mechanism: on macOS a
+   process that ignores SIGXCPU is not stopped by the limit, so it is
+   stopped by the guard, and if it ends before the guard it has passed
+   over budget (Linux ends it with SIGKILL five CPU seconds past the
+   budget, an ordinary failure). An accept block that
+   asserts elapsed time is still load-dependent, and that is the block's
+   own defect.
+
    No process may outlive its block. Every process the block starts
    inherits the write end of a FIFO on descriptor 7, which the gate reads
    to EOF: the block ends when the last holder has exited. That EOF is
-   awaited for the rest of the block's time limit, so a child the block
-   killed without waiting passes however long its exit takes on a loaded
-   machine, and no fixed grace decides. A process still holding the
-   descriptor at the limit, or left in the block's process group after
+   awaited for `spec.timeout_s` seconds from the exit of the block's own
+   shell (not for the hang guard: the block has given its result), so a
+   child the block killed without waiting passes however long the block
+   ran. A process still holding the
+   descriptor then, or left in the block's process group after
    the EOF (one that closed the descriptor), is stopped and fails the
    block with `left a process running after it exited (stopped)`. A child
    that leaves the group or the session (`set -m`, `setsid`, a double
@@ -1256,9 +1301,10 @@ the line (control characters removed, cut to 200 characters) is its
 reason. Anything else (another exit code, no line, several lines, the
 time limit, a script that is not executable) runs the block as before,
 so the script can never fail a block. The script's own limit is
-`spec.cover.timeout_s` (default 30 s), separate from the block's
-`spec.timeout_s` (default 30 s): a script that runs out of it costs its
-limit and then the block's full run. Such a block's reason, in the
+`spec.cover.timeout_s` (default 30 s, wall-clock: running out of it only
+makes the block run, so it decides no verdict), separate from the block's
+`spec.timeout_s` (default 30 CPU seconds): a script that runs out of it
+costs its limit and then the block's full run. Such a block's reason, in the
 report, the attestation and the timeline, begins with
 `covering timed out after <N>s; block ran`. The guards:
 
@@ -1302,12 +1348,15 @@ runs.
 **Evidence and self-test.** The attestation record gains a `spec` gate
 entry (`candidates` = features, `checked` = blocks executed or covered)
 and a top-level `spec` object with per-run counts and per-feature
-outcomes (`enforced-pass | enforced-fail | informational | no-criteria`).
+outcomes (`enforced-pass | enforced-fail | enforced-inconclusive |
+informational | no-criteria`).
 Each feature result lists every block it evaluated in `blocks`, in
 order: `task`, `ordinal`, `verifies`, `result` (`pass`, `fail`,
-`timeout`, `mutation`, `covered`), a fixed `reason` (or a covered
-block's line) and `duration_s`; `blocks_covered` counts the covered
-ones. A `spec`
+`timeout`, `mutation`, `covered`, `inconclusive`), a fixed `reason` (or
+a covered block's line) and `duration_s`; `timeout` is a block over its
+CPU budget, `inconclusive` one the hang guard stopped. `blocks_covered`
+counts the covered ones, and `blocks_inconclusive` (with the run's
+`spec.inconclusive`) the inconclusive ones when there are any. A `spec`
 canary projects a sandbox feature marked Complete with a `false` accept
 block and requires the sandboxed gate to reject it: stubbing the block
 runner to a no-op fails the canary suite naming the spec gate. The
@@ -1568,7 +1617,8 @@ with a variable, or a script called more than one level down. The canary
 and PR-check steps are still recognized by command after the removals
 above, not proven. The proof that the gates
 ran is the CI run's own log: `verify.sh` prints a
-`gates: boundary=ci failed=N warnings=N` summary line.
+`gates: boundary=ci failed=N warnings=N` summary line (followed by
+`inconclusive=N` when a gate gave no result).
 
 ### Interrupted and unusual installs
 

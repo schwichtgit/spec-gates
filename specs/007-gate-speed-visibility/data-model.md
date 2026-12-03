@@ -16,15 +16,15 @@ The `script` path is protected at every boundary (R4).
 
 ## Block entry (attestation, per feature result)
 
-| Field           | Type                                             | Notes                                      |
-| --------------- | ------------------------------------------------ | ------------------------------------------ |
-| `task`          | string                                           | `T###` from the task line, or `-`          |
-| `ordinal`       | integer, 1 or more                               | position among its task's accept blocks    |
-| `verifies`      | string or null                                   | the block's `# verifies:` label            |
-| `result`        | `pass`, `fail`, `timeout`, `mutation`, `covered` |                                            |
-| `reason`        | string                                           | fixed runtime string, or the script's line |
-| `declared_skip` | `agent` or `git`                                 | only for `covered`                         |
-| `duration_s`    | integer, 0 or more                               | for `covered`, the time spent asking       |
+| Field           | Type                                                             | Notes                                        |
+| --------------- | ---------------------------------------------------------------- | -------------------------------------------- |
+| `task`          | string                                                           | `T###` from the task line, or `-`            |
+| `ordinal`       | integer, 1 or more                                               | position among its task's accept blocks      |
+| `verifies`      | string or null                                                   | the block's `# verifies:` label              |
+| `result`        | `pass`, `fail`, `timeout`, `mutation`, `covered`, `inconclusive` | `inconclusive` was added with the hang guard |
+| `reason`        | string                                                           | fixed runtime string, or the script's line   |
+| `declared_skip` | `agent` or `git`                                                 | only for `covered`                           |
+| `duration_s`    | integer, 0 or more                                               | for `covered`, the time spent asking         |
 
 Feature results gain `blocks_covered`; `blocks_executed` counts blocks run,
 so `blocks_parsed = blocks_executed + blocks_covered` for an enforced
@@ -33,7 +33,7 @@ feature.
 ## Block lifecycle in one run
 
 ```text
-parsed --(boundary not in cover.at, or no cover)--> run --> pass | fail | timeout | mutation
+parsed --(boundary not in cover.at, or no cover)--> run --> pass | fail | timeout | mutation | inconclusive
 parsed --(boundary in cover.at)--> ask script --> covered (exit 0, one line)
                                              \--> run (anything else)  --> pass | fail | ...
 ```

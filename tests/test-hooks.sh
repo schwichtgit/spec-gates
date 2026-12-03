@@ -482,6 +482,17 @@ printf '%s' '{ "hooks": { "verify-quality": { "orchestrator": "custom", "severit
     >"$GF/.specify/gates/policy.json"
 check "failing gate -> commit blocked" 1 \
     bash -c "cd '$GF' && echo b >b.txt && git add b.txt && git commit -q -m 'feat: b'"
+# A gate with no result at its hang guard is inconclusive (verify.sh exits
+# 3): the commit is refused as not passed, in those words, not as failed.
+# The hang is a read on a FIFO nobody writes; the guard is the test
+# override.
+mkfifo "$WORKDIR/git-hang.fifo"
+printf '%s' "{ \"hooks\": { \"verify-quality\": { \"orchestrator\": \"none\", \"severity\": \"error\", \"gates\": { \"hung\": { \"command\": \"read x <'$WORKDIR/git-hang.fifo'\", \"timeout_s\": 1 } } } } }" \
+    >"$GF/.specify/gates/policy.json"
+check "inconclusive gate -> commit refused" 1 \
+    bash -c "cd '$GF' && GATES_TEST=1 GATES_TEST_GUARD_S=1 git commit -q -m 'feat: b' >'$WORKDIR/inconclusive.out' 2>&1"
+check "inconclusive gate -> the refusal says inconclusive, not failed" 0 \
+    bash -c "grep -q 'Quality gate inconclusive at the git boundary' '$WORKDIR/inconclusive.out' && grep -q '\[inconclusive\] hung' '$WORKDIR/inconclusive.out' && ! grep -q 'Quality gate failed' '$WORKDIR/inconclusive.out'"
 
 # policy git.block_main_commits=false lets a main commit through (green gate).
 printf '%s' '{ "hooks": { "verify-quality": { "orchestrator": "custom", "severity": "error", "custom_command": "true" } }, "git": { "block_main_commits": false } }' \
@@ -1689,13 +1700,28 @@ mkdir -p "$LR/.specify/gates/hooks.local.d/validate-bash/20-unreadable.sh"
 check "an unreadable rule refuses" 2 bash -c "printf '%s' '{\"tool_input\":{\"command\":\"ls\"}}' | CLAUDE_PROJECT_DIR='$LR' '$HOOKS/validate-bash.sh'"
 rmdir "$LR/.specify/gates/hooks.local.d/validate-bash/20-unreadable.sh"
 # #132: a dangling symlink is a rule that cannot be read, a rule that hangs
-# is killed and refuses, and a rule that ignores a large tool call on stdin
+# is killed (and, since a time limit proves nothing about the rule on a
+# loaded machine, asks instead of refusing), and a rule that ignores a large tool call on stdin
 # does not turn into a refusal (the old pipe died of SIGPIPE).
 ln -s "$WORKDIR/no-such-rule.sh" "$LR/.specify/gates/hooks.local.d/validate-bash/20-dangling.sh"
 check "a dangling-symlink rule refuses" 2 bash -c "printf '%s' '{\"tool_input\":{\"command\":\"ls\"}}' | CLAUDE_PROJECT_DIR='$LR' '$HOOKS/validate-bash.sh'"
 rm -f "$LR/.specify/gates/hooks.local.d/validate-bash/20-dangling.sh"
 rule validate-bash 30-hangs.sh 'sleep 20'
-check "a rule still running after the timeout refuses" 0 bash -c "out=\$(printf '%s' '{\"tool_input\":{\"command\":\"ls\"}}' | GATES_LOCAL_TIMEOUT=1 CLAUDE_PROJECT_DIR='$LR' '$HOOKS/validate-bash.sh' 2>&1); rc=\$?; [[ \$rc -eq 2 ]] && grep -q 'still running after 1s' <<<\"\$out\""
+check "a rule still running after the timeout asks, naming the rule" 0 bash -c "out=\$(printf '%s' '{\"tool_input\":{\"command\":\"ls\"}}' | GATES_LOCAL_TIMEOUT=1 CLAUDE_PROJECT_DIR='$LR' '$HOOKS/validate-bash.sh' 2>/dev/null); rc=\$?; [[ \$rc -eq 0 ]] && jq -e '.hookSpecificOutput.permissionDecision == \"ask\" and (.hookSpecificOutput.permissionDecisionReason | contains(\"gates(local validate-bash/30-hangs.sh): inconclusive: no result after 1s\"))' <<<\"\$out\" >/dev/null"
+# A refusal is stronger than that question: a later rule still runs, and
+# its refusal wins.
+rule validate-bash 40-refuses.sh 'echo "refused after the slow rule" >&2; exit 1'
+check "a rule that refuses after a timed-out one still refuses" 0 bash -c "out=\$(printf '%s' '{\"tool_input\":{\"command\":\"ls\"}}' | GATES_LOCAL_TIMEOUT=1 CLAUDE_PROJECT_DIR='$LR' '$HOOKS/validate-bash.sh' 2>&1); rc=\$?; [[ \$rc -eq 2 ]] && grep -q 'gates(local validate-bash/40-refuses.sh): refused after the slow rule' <<<\"\$out\" && ! grep -q 'permissionDecision' <<<\"\$out\""
+rm -f "$LR/.specify/gates/hooks.local.d/validate-bash/40-refuses.sh"
+# The other boundaries: protect-files asks too; the git hooks refuse the
+# commit as not passed and say inconclusive, not BLOCKED.
+rule protect-files 30-hangs.sh 'sleep 20'
+check "protect-files: a timed-out rule asks, naming the rule" 0 bash -c "out=\$(printf '%s' '{\"tool_input\":{\"file_path\":\"src/a.go\"}}' | GATES_LOCAL_TIMEOUT=1 CLAUDE_PROJECT_DIR='$LR' '$HOOKS/protect-files.sh' 2>/dev/null); rc=\$?; [[ \$rc -eq 0 ]] && jq -e '.hookSpecificOutput.permissionDecision == \"ask\" and (.hookSpecificOutput.permissionDecisionReason | contains(\"gates(local protect-files/30-hangs.sh): inconclusive: no result after 1s\"))' <<<\"\$out\" >/dev/null"
+rm -rf "$LR/.specify/gates/hooks.local.d/protect-files"
+rule commit-msg 30-hangs.sh 'sleep 20'
+printf 'feat: add a thing\n' >"$WORKDIR/hang-msg.txt"
+check "commit-msg: a timed-out rule refuses the commit as inconclusive" 0 bash -c "cd '$LR' && out=\$(GATES_LOCAL_TIMEOUT=1 '$GITHOOKS/commit-msg' '$WORKDIR/hang-msg.txt' 2>&1); rc=\$?; [[ \$rc -eq 1 ]] && grep -q 'INCONCLUSIVE: gates(local commit-msg/30-hangs.sh): inconclusive: no result after 1s' <<<\"\$out\" && grep -q 'not passed, so the commit is refused' <<<\"\$out\" && ! grep -q 'BLOCKED: gates(local' <<<\"\$out\""
+rm -rf "$LR/.specify/gates/hooks.local.d/commit-msg"
 rm -f "$LR/.specify/gates/hooks.local.d/validate-bash/30-hangs.sh"
 # #189: a background child holding the rule's stderr no longer makes the
 # hook wait for it past the rule's limit (#294); it is stopped, and
@@ -1719,7 +1745,7 @@ exit 0"
 check "a rule's child on its way out does not refuse (#294)" 0 bash -c "printf '%s' '{\"tool_input\":{\"command\":\"ls\"}}' | GATES_LOCAL_TIMEOUT=120 CLAUDE_PROJECT_DIR='$LR' '$HOOKS/validate-bash.sh'"
 rm -f "$LR/.specify/gates/hooks.local.d/validate-bash/30-late-exit.sh" "$RREADY"
 rule validate-bash 30-hangs-with-child.sh "nohup sleep 20 >/dev/null 2>&1 & echo \$! >'$BGPID'; sleep 20"
-check "a timed-out rule is stopped with the child it started" 0 bash -c "SECONDS=0; out=\$(printf '%s' '{\"tool_input\":{\"command\":\"ls\"}}' | GATES_LOCAL_TIMEOUT=1 CLAUDE_PROJECT_DIR='$LR' '$HOOKS/validate-bash.sh' 2>&1); rc=\$?; [[ \$rc -eq 2 && \$SECONDS -lt 6 ]] && grep -q 'still running after 1s' <<<\"\$out\" && ! kill -0 \$(cat '$BGPID') 2>/dev/null"
+check "a timed-out rule is stopped with the child it started" 0 bash -c "SECONDS=0; out=\$(printf '%s' '{\"tool_input\":{\"command\":\"ls\"}}' | GATES_LOCAL_TIMEOUT=1 CLAUDE_PROJECT_DIR='$LR' '$HOOKS/validate-bash.sh' 2>&1); rc=\$?; [[ \$rc -eq 0 && \$SECONDS -lt 6 ]] && grep -q 'no result after 1s' <<<\"\$out\" && ! kill -0 \$(cat '$BGPID') 2>/dev/null"
 rm -f "$LR/.specify/gates/hooks.local.d/validate-bash/30-hangs-with-child.sh" "$BGPID"
 # A child that leaves the process group is out of reach, but it must not
 # hold the hook either: the rule's stderr is a file, not the hook's pipe.

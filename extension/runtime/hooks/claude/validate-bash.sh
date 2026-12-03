@@ -2018,7 +2018,13 @@ if compgen -G "$LROOT/.specify/gates/hooks.local.d/validate-bash/*.sh" >/dev/nul
     fi
     # shellcheck source=/dev/null disable=SC1090
     source "$LLIB"
-    if ! GATES_LOCAL_STDIN="$INPUT" gates_run_local "$LROOT" validate-bash; then
+    LOCAL_RC=0
+    GATES_LOCAL_STDIN="$INPUT" gates_run_local "$LROOT" validate-bash || LOCAL_RC=$?
+    if [[ "$LOCAL_RC" -eq 2 ]]; then
+        # No rule refused, but one gave no result in time: a question,
+        # not a refusal (the time says nothing on a loaded machine).
+        ask "$GATES_LOCAL_MSG${ASK:+; also: $ASK}"
+    elif [[ "$LOCAL_RC" -ne 0 ]]; then
         echo "BLOCKED: $GATES_LOCAL_MSG" >&2
         echo "Command: $COMMAND" >&2
         exit 2

@@ -43,6 +43,33 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   `spec.cover` script vouches for the block at commit. The agent run
   reports the paths as a `[warn] spec` line instead. For files another
   process writes, add them to `spec.snapshot_exclude` (#362).
+- **`spec.timeout_s` now counts CPU seconds** (#371). The key keeps its name,
+  default and range, but an accept block's limit is enforced with
+  `ulimit -t` instead of a wall clock. A block that waits or sleeps is no
+  longer cut at `timeout_s` but at the hang guard (ten times the value, at
+  least 300 s of wall-clock time, not configurable). The limit is per
+  process, and the threads of one process share it: a multi-threaded
+  block that stayed under `timeout_s` of wall-clock time can now exceed
+  it in CPU time, so raise the value if a block fails with
+  `used more than <N>s of CPU time`.
+- **A project gate's `timeout_s` / `gate_timeout_s` stays wall-clock, but
+  running out of it no longer fails the gate** (#371). The gate is stopped as
+  before and reported `inconclusive`.
+- **Reports gain the result `inconclusive` and the exit code `3`** (#371).
+  Anything that parses `verify.sh --json` or the attestation must accept
+  them: gate `status` / `result` `inconclusive`, block result
+  `inconclusive`, feature outcome `enforced-inconclusive`, the counts
+  `inconclusive` (`--json`, always present) and `spec.inconclusive` /
+  `blocks_inconclusive` (attestation, when not zero), and exit code `3`
+  (also the attestation's `exit`) for a run with no failure but an
+  inconclusive gate. The text summary line ends with `inconclusive=N`
+  only when N is not zero. A block over its CPU budget keeps the block
+  result `timeout`; its reason now reads
+  `used more than <N>s of CPU time`. A CI step that treats any non-zero
+  exit as red needs no change.
+- **A `hooks.local.d` rule that runs out of `GATES_LOCAL_TIMEOUT` asks at
+  the agent boundary** instead of refusing; at commit it still refuses,
+  with `INCONCLUSIVE:` in place of `BLOCKED:` (#372).
 
 ### Fixed
 
@@ -193,6 +220,29 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   that the block or another process wrote the files and names
   `spec.snapshot_exclude` with the path as an example entry. Tracked
   and untracked changes fail at every boundary, as before.
+- **A loaded machine no longer fails a correct accept block, project gate
+  or local rule** (#371, #372, found downstream). Their limits were wall-clock and
+  running out of one was a failure, so a block that passes in 10 s failed
+  with `timeout after 30s at load 60` when the host was busy. No verdict
+  depends on elapsed time any more:
+  - An accept block's `spec.timeout_s` is a CPU time budget the kernel
+    enforces (`ulimit -t`); over it the criterion fails with
+    `used more than <N>s of CPU time`. Wall-clock time is a hang guard
+    only, and a block it stops is `inconclusive`.
+  - A project gate keeps its wall-clock `timeout_s` and gets no CPU limit
+    (a build daemon it starts would inherit one); a gate with no result
+    by then is `inconclusive`, never failed.
+  - An inconclusive run has not passed: the Stop hook lets the agent stop
+    and warns, naming the gate and criterion; pre-commit refuses the
+    commit and CI is red, each saying inconclusive rather than failed in
+    the report, the summary line, `--json`, the timeline and the
+    attestation.
+  - A `hooks.local.d` rule still running at `GATES_LOCAL_TIMEOUT` is
+    stopped and asks at the agent boundary; a later rule's refusal still
+    wins. `pre-commit` and `commit-msg` refuse the commit and say
+    inconclusive.
+  - The covering script's `spec.cover.timeout_s` stays wall-clock: its
+    timeout only makes the block run.
 
 ## 0.6.1 — 2026-11-05
 

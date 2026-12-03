@@ -193,10 +193,14 @@ Enforcement follows the feature's own completion claim, read from
   changes that.
 - **`**Status**: Complete`** — the claim is enforced. Any unchecked
   `- [ ]` task or failing accept block fails the run, naming the feature,
-  the task or criterion, and the cause (exit code, `timeout after <N>s`
-  with the 1-minute load average where it can be read,
+  the task or criterion, and the cause (exit code,
+  `used more than <N>s of CPU time`,
   or a mutation — blocks are read-only by contract and never
-  auto-reverted). The read-only check covers the working tree, git
+  auto-reverted). `spec.timeout_s` counts CPU seconds, so a loaded machine
+  does not fail a correct block; one with no result at the wall-clock
+  hang guard is stopped and reported `inconclusive`, which lets the agent
+  stop with a warning and is refused, as not passed, at commit and in
+  CI. The read-only check covers the working tree, git
   config and hooks, `HEAD` and refs, and gitignored files; work in a
   sibling worktree does not count. Ignored files are part of it because
   a block that builds into `dist/` makes its result depend on what an
@@ -205,7 +209,7 @@ Enforcement follows the feature's own completion claim, read from
   change does not fail the criterion: the run reports the paths once,
   as a `[warn] spec` line. At commit and in CI it fails as a mutation.
   A block that leaves a process running
-  at its time limit fails too. Outside a git work tree blocks fail closed. What the check
+  fails too. Outside a git work tree blocks fail closed. What the check
   covers, and its limits, is in
   [How it works](docs/how-it-works.md#spec-conformance-acceptance-criteria-as-executable-gates).
   Enforced blocks run at every boundary (each agent Stop, each commit
@@ -354,8 +358,8 @@ its enforcement frontmatter — one registry, two consumers.
 - **Standard POSIX tools** (`awk`, `sed`, `grep`, `cmp`, `mkfifo`,
   `sha256sum` or `shasum`): `project.sh` refuses to run without `cmp` and
   a SHA-256 tool, the contract gate cannot verify its pin without a
-  SHA-256 tool, and `doctor` fails when either is missing. The time limits
-  of accept blocks, project gates and `hooks.local.d` rules wait on a
+  SHA-256 tool, and `doctor` fails when either is missing. The wall-clock
+  limits of accept blocks, project gates and `hooks.local.d` rules wait on a
   FIFO: without `mkfifo` such a block, gate or rule fails, naming it.
 - **Node** with the linters your policy uses (default: **prettier**,
   **markdownlint-cli2**). Pin them in `package.json` so local and CI agree.
@@ -562,10 +566,14 @@ runs after the shipped checks, so it can add a refusal but never remove
 one. It reads the tool call JSON on stdin (agent hooks) or gets the hook's
 arguments (`commit-msg` gets the message file as `$1`). Exit 0 allows;
 any other exit refuses, with the rule's stderr as the message. A rule that
-cannot be read (including a dangling symlink) refuses, and so does one still
-running after 10 seconds (`GATES_LOCAL_TIMEOUT`, a whole number above 0;
-any other value refuses): it is stopped with every process in its process
-group. A rule that exits but leaves a process running refuses too, and the
+cannot be read (including a dangling symlink) refuses. One still running
+after 10 seconds (`GATES_LOCAL_TIMEOUT`, a whole number above 0; any other
+value refuses) is stopped with every process in its process group, and
+that is inconclusive, not a refusal, since on a loaded machine the time
+says nothing about the rule: the agent hooks ask, naming the rule and
+`no result after <N>s`, and `pre-commit` and `commit-msg` refuse the
+commit as not passed, with `INCONCLUSIVE:` in place of `BLOCKED:`. The
+later rules still run, and a refusal from one of them wins. A rule that exits but leaves a process running refuses too, and the
 process is stopped; a child that leaves the group (`setsid`) is out of
 reach. A child the rule killed without waiting gets the rest of the
 limit to exit, so only one still running at the limit refuses.

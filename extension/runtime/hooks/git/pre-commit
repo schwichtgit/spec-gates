@@ -322,7 +322,16 @@ else
         if [ -t 2 ] && [[ -z "${GATES_PROGRESS+set}" ]]; then
             GATE_ENV=(env GATES_PROGRESS=/dev/stderr)
         fi
-        if ! ${GATE_ENV[@]+"${GATE_ENV[@]}"} "$VERIFY" --boundary git; then
+        VERIFY_RC=0
+        ${GATE_ENV[@]+"${GATE_ENV[@]}"} "$VERIFY" --boundary git || VERIFY_RC=$?
+        if [[ "$VERIFY_RC" -eq 3 ]]; then
+            # No gate failed, but one has no result (stopped at its time
+            # limit or hang guard): not passed, so the commit is refused
+            # all the same.
+            echo "" >&2
+            echo "Quality gate inconclusive at the git boundary (see above): not passed, so the commit is refused. Nothing failed: a gate hung, or the machine was too loaded for it to finish." >&2
+            ERRORS=$((ERRORS + 1))
+        elif [[ "$VERIFY_RC" -ne 0 ]]; then
             echo "" >&2
             echo "Quality gate failed at the git boundary (see above)." >&2
             ERRORS=$((ERRORS + 1))
@@ -337,7 +346,14 @@ if compgen -G "$PROJECT_ROOT/.specify/gates/hooks.local.d/pre-commit/*.sh" >/dev
     if [[ -f "$LLIB" ]] && "$BASH" -n "$LLIB" 2>/dev/null; then
         # shellcheck source=/dev/null disable=SC1090
         source "$LLIB"
-        if ! gates_run_local "$PROJECT_ROOT" pre-commit; then
+        LOCAL_RC=0
+        gates_run_local "$PROJECT_ROOT" pre-commit || LOCAL_RC=$?
+        if [[ "$LOCAL_RC" -eq 2 ]]; then
+            # No rule refused, but one gave no result in time: not passed,
+            # so the commit is refused, and said to be inconclusive.
+            echo "INCONCLUSIVE: $GATES_LOCAL_MSG; not passed, so the commit is refused" >&2
+            ERRORS=$((ERRORS + 1))
+        elif [[ "$LOCAL_RC" -ne 0 ]]; then
             echo "BLOCKED: $GATES_LOCAL_MSG" >&2
             ERRORS=$((ERRORS + 1))
         fi
