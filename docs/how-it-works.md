@@ -207,13 +207,18 @@ may have failed. A `cd` the hook cannot follow (`cd "$D"`, `cd -`,
 `popd`, a quoted name with a space) makes a later relative target ask.
 A target that starts with `$PWD` (the directory the `rm` runs in),
 `$CLAUDE_PROJECT_DIR`, `$HOME` or `$TMPDIR` is resolved like a literal
-path, so `rm -rf "$PWD"` at the project root is refused; one that starts
-with another variable or a command substitution (`rm -rf "$D/x"`,
-`rm -rf "$(mktemp -d)"`) asks. The limits: paths are resolved as text,
-so a symlink is not followed; and `rm` is read as the command word, behind a wrapper such as `sudo`,
+path, so `rm -rf "$PWD"` at the project root is refused. So is a
+variable assigned from `mktemp` earlier in the same command
+(`d=$(mktemp -d)`, also quoted, in backticks, or after `local` or
+`export`) until it is assigned again: it counts as a path in the temp
+directories, unless `mktemp` was given a directory (`-p`, `--tmpdir` or
+a template with a `/`). A target that starts with any other variable or
+a command substitution (`rm -rf "$D/x"`, `rm -rf "$(mktemp -d)"`) asks.
+The limits: paths are resolved as text, so a symlink is not followed;
+and `rm` is read as the command word, behind a wrapper such as `sudo`,
 after `find -exec` or `xargs`, and at the start of an `sh -c` or `eval`
 string. Scratch work belongs under `mktemp -d`, where deleting is
-allowed.
+allowed: `d=$(mktemp -d) && ... && rm -rf "$d"` runs.
 
 A `find` that deletes (`-delete`, or `-exec rm` and its `-execdir`,
 `-ok` and `-okdir` forms) is read as an `rm` of the paths it starts

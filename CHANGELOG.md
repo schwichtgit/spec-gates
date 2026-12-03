@@ -20,8 +20,10 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   the temp directories; the `objects` and `refs` of a `.git` ask, and
   other paths under it (`rm -f .git/index.lock`) still run. A target
   that starts with `$PWD`, `$CLAUDE_PROJECT_DIR`, `$HOME` or `$TMPDIR` is
-  resolved; one that starts with another variable or a command
-  substitution now asks instead of passing.
+  resolved, and so is a variable assigned from `mktemp` earlier in the
+  same command (`d=$(mktemp -d); ...; rm -rf "$d"` runs); one that
+  starts with another variable or a command substitution now asks
+  instead of passing.
 - **`find -delete` and `find -exec rm` are checked** (#389, found
   downstream). The rm guard read only `rm` itself, so
   `find .. -name x -exec rm -rf {} +` and `find / -delete` passed. A
