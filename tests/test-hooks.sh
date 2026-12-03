@@ -3275,6 +3275,22 @@ for c in 'rm -rf "$D"' 'rm -rf $1' 'rm -rf "${OUT}/build"' 'rm -rf "$(mktemp -d)
     'rm -rf `cat list`' 'rm -rf build `pwd`/x' 'cd `mktemp -d` && rm -rf build'; do
     askcheck "rm of a target that starts with an unknown variable asks: $c" "$(rp_payload "$c")" validate-bash.sh CLAUDE_PROJECT_DIR="$RP/proj"
 done
+# A variable assigned from mktemp earlier in the command is a temp path
+# until it is assigned again; mktemp given a directory is not trusted.
+# shellcheck disable=SC2016  # literal command text under test
+for c in 'd=$(mktemp -d); touch "$d/x"; rm -rf "$d"' 'tmp=$(mktemp -d -t x.XXXX) && rm -rf "$tmp/sub"' \
+    'd="$(mktemp -d)"; rm -rf "${d}"' 'd=`mktemp -d`; rm -rf "$d"' 'local d=$(mktemp -d); rm -rf "$d"' \
+    'export d=$(mktemp -d); rm -rf "$d"' 'f=$(mktemp); rm -f "$f"' 'd=$(mktemp -d); cd "$d" && rm -rf build'; do
+    rp_check "rm of a mktemp variable allowed: $c" 0 "$c"
+done
+# shellcheck disable=SC2016  # literal command text under test
+for c in 'd=$(mktemp -d); d=/srv; rm -rf "$d"' 'd=$(mktemp -d); d="$d/x"; rm -rf "$d"' 'rm -rf "$d"; d=$(mktemp -d)' \
+    'd=$(mktemp -d /srv/x.XXXX); rm -rf "$d"' 'd=$(mktemp -d -p /srv); rm -rf "$d"' 'd=$(mktemp -d -p ..); rm -rf "$d"' 'd=$(mktemp -d); rm -rf "$dd"' \
+    'echo "d=$(mktemp -d)"; rm -rf "$d"'; do
+    askcheck "rm of a variable not (or no longer) from mktemp asks: $c" "$(rp_payload "$c")" validate-bash.sh CLAUDE_PROJECT_DIR="$RP/proj"
+done
+# shellcheck disable=SC2016  # literal command text under test
+rp_check "a path that leaves the mktemp directory is judged as resolved" 2 'd=$(mktemp -d); rm -rf "$d/../../../etc"'
 check "the refusal names the project root" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh' 2>&1); grep -qF 'on the project root, its repository or a directory above them: ../proj (resolves to $RP/proj)' <<<\"\$out\"" _ "$(rp_payload 'rm -rf ../proj')"
 check "the refusal names the .git" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh' 2>&1); grep -qF \"on a repository's .git: .git/ (resolves to $RP/proj/.git)\" <<<\"\$out\"" _ "$(rp_payload 'rm -rf .git/')"
 # shellcheck disable=SC2016  # literal command text under test

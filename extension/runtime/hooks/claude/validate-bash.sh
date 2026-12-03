@@ -520,12 +520,20 @@ rm_rel_awk() {
         if (substr(t, 1, l + 3) == "${" name "}" && (c == "/" || c == "")) return val substr(t, l + 4)
         return t
     }
+    # t with a leading $NAME or ${NAME} of a variable that holds a mktemp
+    # result (TV) replaced by a path under the temp root.
+    function tvlead(t,    n) {
+        if (substr(t, 1, 1) != "$") return t
+        for (n in TV) t = lead(t, n, tmp "/mktemp.gates")
+        return t
+    }
     # The directory after `cd t` from d; "?" when it cannot be followed.
     function cdto(d, t) {
         if (t == "" || t == "~") return home == "" ? "?" : home
         if (substr(t, 1, 2) == "~/" && home != "") t = home substr(t, 2)
         t = lead(t, "HOME", home); t = lead(t, "TMPDIR", tmp)
         t = lead(t, "CLAUDE_PROJECT_DIR", root); t = lead(t, "PWD", d == "?" ? "" : d)
+        t = tvlead(t)
         if (t == "-" || t ~ /[]$`*?[{}~]/ || index(t, "\\") || index(t, "\010")) return "?"
         if (substr(t, 1, 1) == "/") return norm(t)
         return d == "?" ? "?" : norm(d "/" t)
@@ -625,6 +633,31 @@ rm_rel_awk() {
     }
     { s = s (NR > 1 ? "\n" : "") $0 }
     END {
+        # NAME=$(mktemp ...), also "$(...)" or `...`, local or export: $NAME
+        # and paths under it are temp until NAME is assigned again. A mark
+        # word before each assignment, \016NAME for a mktemp without a
+        # directory argument and \017NAME for any other, is read in
+        # order below.
+        if (index(s, "mktemp")) {
+            out = ""; rest = s
+            while (match(rest, /[A-Za-z_][A-Za-z0-9_]*\+?=/)) {
+                rs = RSTART; rl = RLENGTH
+                pc = rs > 1 ? substr(rest, rs - 1, 1) : substr(out, length(out), 1)
+                nm = substr(rest, rs, rl - 1); sub(/\+$/, "", nm)
+                af = substr(rest, rs + rl); mk = ""
+                if (pc == "" || pc ~ /[ \t\n;&|(`]/) {
+                    a = af; sub(/^"/, "", a); mk = "\017"
+                    if (a ~ /^(\$\(|`)[ \t]*mktemp([ \t)`]|$)/) {
+                        sub(/^(\$\(|`)[ \t]*mktemp/, "", a)
+                        if (match(a, /[)`]/)) a = substr(a, 1, RSTART - 1)
+                        if (a !~ /\// && a !~ /(^|[ \t])(-p|--tmpdir)/) mk = "\016"
+                    }
+                }
+                out = out substr(rest, 1, rs - 1) (mk == "" ? "" : " " mk nm " ") substr(rest, rs, rl)
+                rest = af
+            }
+            s = out rest
+        }
         # A backtick command substitution becomes a mark word (\010), so
         # an rm target or find start path that is one asks and the words
         # after it stay in the command; its own command follows as a
@@ -661,6 +694,16 @@ rm_rel_awk() {
             if (mark == "\004" && depth > 0) setdirs(stack[depth--])
             if (nd > 16) { nd = 1; D[1] = "?" }
             nw = split(g, w, /[ \t]+/)
+            if (index(g, "\016") || index(g, "\017")) {
+                mm = 0
+                for (jj = 1; jj <= nw; jj++) {
+                    wx = w[jj]; c = substr(wx, 1, 1)
+                    if (c == "\016") TV[substr(wx, 2)] = 1
+                    else if (c == "\017") delete TV[substr(wx, 2)]
+                    else w[++mm] = wx
+                }
+                nw = mm
+            }
             i = 1; fx = 0
             while (i <= nw) {
                 # The command word, without a backslash (\rm): past
@@ -701,13 +744,13 @@ rm_rel_awk() {
                         if (!dd && t == "--") { dd = 1; continue }
                         if (t == "" || (!dd && t ~ /^-/) || t ~ /^[\/~]/) continue
                         for (k = 1; k <= nd; k++) {
-                            # A leading $HOME, $TMPDIR, $CLAUDE_PROJECT_DIR
-                            # or $PWD is known; another variable or a
-                            # command substitution is not.
+                            # A leading $HOME, $TMPDIR, $CLAUDE_PROJECT_DIR,
+                            # $PWD or mktemp variable is known; another
+                            # variable or a command substitution is not.
                             v = t
                             if (substr(t, 1, 1) == "$") {
                                 v = lead(lead(lead(t, "HOME", home), "TMPDIR", tmp), "CLAUDE_PROJECT_DIR", root)
-                                v = lead(v, "PWD", D[k] == "?" ? "" : D[k])
+                                v = tvlead(lead(v, "PWD", D[k] == "?" ? "" : D[k]))
                                 if (substr(v, 1, 1) == "$") { printf "V\t%s\n", t; continue }
                             }
                             if (substr(v, 1, 1) == "/") printf "R\t%s\t%s\n", norm(v), t
