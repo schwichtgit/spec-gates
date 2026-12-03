@@ -8,6 +8,8 @@ set -euo pipefail
 # (GATES_TEST=1 --skip-canary) except in the cases that test the proof.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=tests/lib/tools.sh
+source "$REPO_ROOT/tests/lib/tools.sh"
 # shellcheck source=/dev/null
 source "$REPO_ROOT/tests/lib/fixture.sh"
 export GATES_TEST=1
@@ -116,7 +118,7 @@ NOGIT="$D/../nogit-path-$$"
 mkdir -p "$NOGIT"
 for t in bash sh cat grep sed awk head tail tr wc cut sort uniq env mkdir cp mv rm ln \
     mktemp dirname basename date find chmod touch jq cmp sha256sum shasum perl python3; do
-    command -v "$t" >/dev/null 2>&1 && ln -sf "$(command -v "$t")" "$NOGIT/$t"
+    _tb="$(gates_test_bin "$t")" && [[ -n "$_tb" ]] && ln -sf "$_tb" "$NOGIT/$t"
 done
 OUT="$(cd "$D" && PATH="$NOGIT" bash "$P" --dry-run --skip-canary 2>&1)" || true
 ok "no git: says git is not installed" grep -q 'git is not installed: the git boundary is not wired' <<<"$OUT"

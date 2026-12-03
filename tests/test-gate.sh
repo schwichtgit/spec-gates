@@ -13,6 +13,8 @@ set -euo pipefail
 # the suite stays portable; CI has the tools installed and exercises them.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=tests/lib/tools.sh
+source "$REPO_ROOT/tests/lib/tools.sh"
 
 PASS=0
 FAIL=0
@@ -149,7 +151,7 @@ SHIM="$WORKDIR/shim"
 mkdir -p "$SHIM"
 for t in jq git; do
     printf '#!/bin/sh\necho %s >>"%s/calls"\nexec "%s" "$@"\n' \
-        "$t" "$SHIM" "$(command -v "$t")" >"$SHIM/$t"
+        "$t" "$SHIM" "$(gates_test_bin "$t")" >"$SHIM/$t"
     chmod +x "$SHIM/$t"
 done
 printf '#!/bin/sh\nexit 0\n' >"$SHIM/shellcheck"
@@ -788,7 +790,7 @@ echo "=== missing git (#121) ==="
 NOGIT="$WORKDIR/path-nogit"
 mkdir -p "$NOGIT"
 for t in bash sh jq cat grep sed awk head tail tr wc dirname basename mktemp rm cp env sort uniq cut date find; do
-    command -v "$t" >/dev/null 2>&1 && ln -sf "$(command -v "$t")" "$NOGIT/$t"
+    _tb="$(gates_test_bin "$t")" && [[ -n "$_tb" ]] && ln -sf "$_tb" "$NOGIT/$t"
 done
 rc=0
 out="$(CLAUDE_PROJECT_DIR="$DE" PATH="$NOGIT" bash "$DE/.specify/gates/verify.sh" --boundary ci 2>&1)" || rc=$?
@@ -821,7 +823,7 @@ json_refused "no git" 'git not found' CLAUDE_PROJECT_DIR="$DE" PATH="$NOGIT" bas
 NOJQ="$WORKDIR/path-nojq"
 mkdir -p "$NOJQ"
 for t in bash sh git cat grep sed awk head tail tr wc dirname basename mktemp rm cp env sort uniq cut date find; do
-    command -v "$t" >/dev/null 2>&1 && ln -sf "$(command -v "$t")" "$NOJQ/$t"
+    _tb="$(gates_test_bin "$t")" && [[ -n "$_tb" ]] && ln -sf "$_tb" "$NOJQ/$t"
 done
 json_refused "no jq" 'jq not found' CLAUDE_PROJECT_DIR="$DE" PATH="$NOJQ" bash "$V" --boundary ci --json
 json_refused "no policy" 'no policy at' CLAUDE_PROJECT_DIR="$WORKDIR/no-such-project" bash "$V" --boundary ci --json

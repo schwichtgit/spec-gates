@@ -10,6 +10,8 @@ set -euo pipefail
 #     no PR context -> skipped; an unresolvable range -> exit 2.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=tests/lib/tools.sh
+source "$REPO_ROOT/tests/lib/tools.sh"
 
 PASS=0
 FAIL=0
@@ -190,7 +192,7 @@ fi
 NOCURL="$WORKDIR/path-nocurl"
 mkdir -p "$NOCURL"
 for t in bash sh git jq python3 perl cat grep sed awk head tail tr wc dirname basename mktemp rm cp env sort uniq cut date; do
-    command -v "$t" >/dev/null 2>&1 && ln -sf "$(command -v "$t")" "$NOCURL/$t"
+    _tb="$(gates_test_bin "$t")" && [[ -n "$_tb" ]] && ln -sf "$_tb" "$NOCURL/$t"
 done
 mr_api "Adds a."$'\n\n'"Tail line: I have made this seamless."
 if python3 -c 'import urllib.request' >/dev/null 2>&1; then
@@ -231,7 +233,7 @@ mr_api "Adds a."$'\n\n'"Tail line: I have made this seamless."
 NOJQ="$WORKDIR/path-nojq"
 mkdir -p "$NOJQ"
 for t in bash sh git python3 perl curl cat grep sed awk head tail tr wc dirname basename mktemp rm cp env sort uniq cut date; do
-    command -v "$t" >/dev/null 2>&1 && ln -sf "$(command -v "$t")" "$NOJQ/$t"
+    _tb="$(gates_test_bin "$t")" && [[ -n "$_tb" ]] && ln -sf "$_tb" "$NOJQ/$t"
 done
 expect "no jq: undeclared protected commit -> setup error (exit 2)" \
     "$(run "${GH[@]}" PATH="$NOJQ" GATES_PR_TITLE="feat: x" GATES_PR_BODY="Adds a.")" 2
@@ -240,7 +242,7 @@ expect "no jq: the refusal names jq" "$(grep -c 'jq is not installed' "$WORKDIR/
 NOGIT="$WORKDIR/path-nogit"
 mkdir -p "$NOGIT"
 for t in bash sh jq python3 perl curl cat grep sed awk head tail tr wc dirname basename mktemp rm cp env sort uniq cut date; do
-    command -v "$t" >/dev/null 2>&1 && ln -sf "$(command -v "$t")" "$NOGIT/$t"
+    _tb="$(gates_test_bin "$t")" && [[ -n "$_tb" ]] && ln -sf "$_tb" "$NOGIT/$t"
 done
 expect "no git: setup error (exit 2)" \
     "$(run "${GH[@]}" PATH="$NOGIT" GATES_PR_TITLE="feat: x" GATES_PR_BODY="Adds a.")" 2

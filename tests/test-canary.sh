@@ -12,6 +12,8 @@ set -euo pipefail
 # the suite stays portable; CI has the tools installed and exercises them.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=tests/lib/tools.sh
+source "$REPO_ROOT/tests/lib/tools.sh"
 
 PASS=0
 FAIL=0
@@ -122,7 +124,7 @@ expect "GATES_TIMELINE, GATES_PROGRESS: no line from a canary's planted failure"
 NOGIT="$WORKDIR/path-nogit"
 mkdir -p "$NOGIT"
 for t in bash sh jq cat grep sed awk head tail tr wc dirname basename mktemp rm cp mv ln env sort uniq cut date find mkdir chmod; do
-    p="$(type -P "$t" 2>/dev/null)" && ln -sf "$p" "$NOGIT/$t"
+    p="$(gates_test_bin "$t")" && [[ -n "$p" ]] && ln -sf "$p" "$NOGIT/$t"
 done
 rc=0
 OUT="$(PATH="$NOGIT" CLAUDE_PROJECT_DIR="$FIX" bash "$FIX/.specify/gates/canary.sh" 2>&1)" || rc=$?
@@ -450,7 +452,7 @@ shim_path() { # <dir> <excluded-tool>...
         skip_t=0
         for x in "$@"; do [[ "$t" == "$x" ]] && skip_t=1; done
         [[ "$skip_t" -eq 1 ]] && continue
-        command -v "$t" >/dev/null 2>&1 && ln -sf "$(command -v "$t")" "$dir/$t"
+        _tb="$(gates_test_bin "$t")" && [[ -n "$_tb" ]] && ln -sf "$_tb" "$dir/$t"
     done
     return 0
 }

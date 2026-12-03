@@ -7,6 +7,8 @@ set -euo pipefail
 # regression test; the forged no-op record is FR-004's.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=tests/lib/tools.sh
+source "$REPO_ROOT/tests/lib/tools.sh"
 SCHEMA="$REPO_ROOT/specs/001-provable-enforcement-gate/contracts/attestation-record.schema.json"
 
 PASS=0
@@ -517,7 +519,7 @@ expect "wrapper ahead on PATH (npm scripts): passed over, by full path" \
 expect "the wrapper never ran" "$([[ -e "$WORKDIR/sc-wrapper-ran" ]] && echo ran || echo idle)" idle
 # Wrapper only: PATH holds just the tools the lookup needs.
 mkdir -p "$WORKDIR/sc-tools"
-for t in grep head; do ln -sf "$(command -v "$t")" "$WORKDIR/sc-tools/$t"; done
+for t in grep head; do ln -sf "$(gates_test_bin "$t")" "$WORKDIR/sc-tools/$t"; done
 sc_lone() { # the resolved binary and its version, with no shellcheck on PATH
     # shellcheck disable=SC2123  # the narrowed PATH is the point
     (source "$REPO_ROOT/extension/runtime/lib/attest.sh" \

@@ -6,6 +6,8 @@ set -euo pipefail
 # Both ran in no test before (0% line coverage).
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=tests/lib/tools.sh
+source "$REPO_ROOT/tests/lib/tools.sh"
 LIB="$REPO_ROOT/extension/runtime/lib"
 INFER="$LIB/policy-infer.sh"
 DETECT="$LIB/taskfile-detect.sh"
@@ -38,7 +40,7 @@ infer() { # <project-dir> <out> -> exit code; stderr in $W/err
 NOYQ="$W/noyq"
 mkdir -p "$NOYQ"
 for t in bash jq awk grep sed cat mktemp mv mkdir rm dirname basename tr head tail cut sort; do
-    p="$(type -P "$t" 2>/dev/null)" && ln -s "$p" "$NOYQ/$t"
+    p="$(gates_test_bin "$t")" && [[ -n "$p" ]] && ln -s "$p" "$NOYQ/$t"
 done
 
 echo "=== usage errors ==="

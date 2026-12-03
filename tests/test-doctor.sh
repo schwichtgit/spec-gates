@@ -4,6 +4,8 @@ set -euo pipefail
 # doctor.sh: environment/prerequisite checks.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=tests/lib/tools.sh
+source "$REPO_ROOT/tests/lib/tools.sh"
 
 PASS=0
 FAIL=0
@@ -1495,7 +1497,7 @@ doctor_path() { # <dir> <excluded-tool>...
         skip_t=0
         for x in "$@"; do [[ "$t" == "$x" ]] && skip_t=1; done
         [[ "$skip_t" -eq 1 ]] && continue
-        command -v "$t" >/dev/null 2>&1 && ln -sf "$(command -v "$t")" "$dir/$t"
+        _tb="$(gates_test_bin "$t")" && [[ -n "$_tb" ]] && ln -sf "$_tb" "$dir/$t"
     done
     return 0
 }

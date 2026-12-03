@@ -73,6 +73,13 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
 
 ### Fixed
 
+- **The test suites run where a tool on PATH is a version manager's
+  shim** (#373). Tests that build a restricted PATH linked each tool
+  found first on PATH; a mise, asdf, pyenv, rbenv or Volta shim fails
+  outside its own environment, so 30 or more tests failed on an
+  unmodified checkout. They now link the first candidate that is not a
+  shim (`tests/lib/tools.sh`).
+
 - **The agent hooks read their input when it arrives over a UNIX socket**
   (#348, found downstream). Five hooks read it with `cat /dev/stdin`, which
   fails on Linux ("No such device or address") when Claude Code passes

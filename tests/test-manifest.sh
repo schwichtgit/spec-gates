@@ -7,6 +7,8 @@ set -euo pipefail
 # round trip, holds, per-file classification, and the install states.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=tests/lib/tools.sh
+source "$REPO_ROOT/tests/lib/tools.sh"
 RT="$REPO_ROOT/extension/runtime"
 # shellcheck source=/dev/null
 source "$RT/lib/manifest.sh"
@@ -48,7 +50,7 @@ echo "=== hashing and versions ==="
 printf 'abc' >"$W/f"
 eq "sha256 of 'abc'" "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" "$(gates_sha256 "$W/f")"
 mkdir "$W/nosha"
-for t in cat sed awk head; do ln -s "$(type -P "$t")" "$W/nosha/$t"; done
+for t in cat sed awk head; do ln -s "$(gates_test_bin "$t")" "$W/nosha/$t"; done
 rc=0
 PATH="$W/nosha" gates_sha256 "$W/f" >/dev/null 2>&1 || rc=$?
 ok "no sha tool -> fails" test "$rc" -ne 0
