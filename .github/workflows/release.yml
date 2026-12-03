@@ -111,7 +111,19 @@ jobs:
 
           The zip is the installable package (a \`gates/\` directory with \`extension.yml\` inside); the source archives are not installable.
 
-          Verify the artifact (checksum, then sigstore keyless signature). Behind a proxy that treats \`.sha256\` as a checksum query (e.g. Artifactory), use \`sha256sum -c --ignore-missing SHA256SUMS\` instead of the per-file checksum:
+          Upgrading a repository that already has the extension: \`add\` alone fails there (\"Extension 'gates' is already installed\"). Remove it first, keeping your policy, then add, re-render and project. README \"Upgrade\" has the full path with the checksum and signature checks:
+
+          \`\`\`bash
+          specify extension remove gates --keep-config --force
+          yes | specify extension add gates --from https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/gates-${VERSION}.zip
+          specify integration upgrade   # without --force first; commit the Spec Kit scaffold diff on its own
+          bash .specify/extensions/gates/runtime/project.sh --dry-run
+          bash .specify/extensions/gates/runtime/project.sh
+          \`\`\`
+
+          \`specify extension list\` shows the new version after \`add\`, but the hooks run the projected copy until \`project.sh\` has run: check that \`.specify/gates/.runtime-version\` names this release.
+
+          Verify the artifact (checksum, then sigstore keyless signature; cosign 2.4.0 or later reads the bundle). Behind a proxy that treats \`.sha256\` as a checksum query (e.g. Artifactory), use \`sha256sum -c --ignore-missing SHA256SUMS\` instead of the per-file checksum:
 
           \`\`\`bash
           sha256sum -c gates-${VERSION}.zip.sha256
