@@ -496,6 +496,33 @@ else
     fail "schema entry for allow_force_with_lease_on_branches missing or wrong"
 fi
 
+# 0.8.0 key: gate_index (issue #378).
+GIX_OK="$(write_policy gix-ok '{
+  "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error" } },
+  "git": { "gate_index": true }
+}')"
+if gates_validate_policy "$GIX_OK" >/dev/null 2>&1; then
+    pass "git.gate_index accepted"
+else
+    fail "git.gate_index rejected"
+fi
+GIX_BAD="$(write_policy gix-bad '{
+  "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error" } },
+  "git": { "gate_index": "yes" }
+}')"
+ERR_OUT="$(gates_validate_policy "$GIX_BAD" 2>&1 || true)"
+if grep -q 'git: gate_index must be a boolean' <<<"$ERR_OUT"; then
+    pass "non-boolean git.gate_index rejected"
+else
+    fail "non-boolean git.gate_index not rejected: $ERR_OUT"
+fi
+if jq -e '.properties.git.properties.gate_index | .default == false and ."x-since" == "0.8.0"' \
+    "$REPO_ROOT/extension/runtime/policy.schema.json" >/dev/null; then
+    pass "schema documents gate_index (default false, x-since 0.8.0)"
+else
+    fail "schema entry for gate_index missing or wrong"
+fi
+
 # Nested accessor tells "absent" (defaults) from "present but empty".
 if ! GATES_POLICY_FILE="$GOOD_SECTIONS" gates_policy_path_list git ai_branding terms >/dev/null \
     && [[ "$(GATES_POLICY_FILE="$NEW_GIT" gates_policy_path_list git ai_branding terms)" == "Gemini" ]] \
