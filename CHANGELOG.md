@@ -8,6 +8,30 @@ never touches `.specify/gates/policy.json`. New policy keys take the
 defaults stated here until you set them. Releases before 0.3.3 are
 described in their [GitHub release notes](https://github.com/schwichtgit/spec-gates/releases).
 
+## [Unreleased]
+
+### Upgrading
+
+- One new optional key, `git.gate_index` (default `false`, #378). A 0.7.x
+  runtime refuses a policy that sets it, so upgrade every checkout before
+  turning it on. A policy contract classifies turning it on as
+  strengthening and turning it off over a baseline that has it on as
+  weakening.
+- The canary suite has 21 canaries (new: `index`, #378).
+
+### Added
+
+- **`git.gate_index`: pre-commit can judge the staged tree** (#378). With
+  the key on, `verify.sh --boundary git` runs on a temporary checkout of
+  the index git hands the hook (`git add -p`, `commit -a` and
+  `commit <paths>` alike), outside the project, instead of on the working
+  tree, so a partial commit is judged on what it commits and the 0.7.0
+  staged-and-unstaged refusal (#366) applies only with the key off. The
+  checkout carries the projected runtime and links the project's
+  top-level `node_modules`; project gates and accept blocks run there
+  too. The working tree, index and stash are never touched, and the
+  checkout is removed on every exit.
+
 ## 0.7.0 — 2026-12-03
 
 ### Upgrading

@@ -27,8 +27,11 @@ fi
 # that also has unstaged changes is refused: the gate would judge the tree
 # copy and the commit take the staged one, so an unstaged fix let a broken
 # commit pass. Changes to other files and untracked files stay a warning
-# naming them: an untracked file can fail a clean commit (#305). Emergency
-# override: GATES_SKIP=1.
+# naming them: an untracked file can fail a clean commit (#305). With
+# git.gate_index on (#378) the gate judges a temporary checkout of the
+# staged tree instead, so a partial commit is judged on what it commits
+# and neither the refusal nor the warning applies. Emergency override:
+# GATES_SKIP=1.
 
 # Every staged path whose content lands in the commit (issue #186):
 # --no-renames lists a rename under its new name (A) instead of as an R
@@ -271,6 +274,154 @@ staged_and_unstaged() {
         2>/dev/null || true
 }
 
+# --- git.gate_index (#378): the gate judges a checkout of the staged tree ---
+# With the key on, verify.sh runs in a temporary linked worktree outside
+# the project (mktemp -d) whose HEAD is this HEAD and whose index and files
+# are the tree `git write-tree` makes of the index git handed this hook
+# (the temporary one for `commit -a` and `commit <paths>`). The tree is
+# written from a copy of that index, so the hook never writes the user's
+# index, and every git call that builds, uses or removes the checkout runs
+# without git's hook variables, which would point it at the user's index.
+# The checkout gets what the commit does not carry: the runtime files it
+# lacks under .specify/gates (many projects ignore the projected runtime)
+# and the project's node_modules, one link per entry in a real directory
+# (the usual ignore pattern `node_modules/` matches no symlink), so the
+# walk and the project gates find the installed tools; without an install
+# a policy-enabled linter fails at git as it does in place. The run's
+# attestation and kept output are carried back into the project. The
+# checkout and its registration are removed on every exit path.
+GI_TMP=""
+GI_ADMIN=""
+GI_WHY=""
+
+# Unset git's per-repository variables in the current shell: call it in a
+# subshell.
+git_env_clear() {
+    local v
+    for v in $(git rev-parse --local-env-vars 2>/dev/null) GIT_NAMESPACE GIT_QUARANTINE_PATH; do
+        unset "$v"
+    done
+}
+
+index_checkout_remove() {
+    [[ -n "$GI_TMP" ]] || return 0
+    (
+        git_env_clear
+        git -C "$PROJECT_ROOT" worktree remove --force "$GI_TMP/tree"
+    ) >/dev/null 2>&1 || true
+    rm -rf "$GI_TMP" 2>/dev/null || true
+    # Should remove have failed, drop this registration only, by its path.
+    if [[ "$GI_ADMIN" == */worktrees/* && -d "$GI_ADMIN" ]]; then
+        rm -rf "$GI_ADMIN" 2>/dev/null || true
+    fi
+    GI_TMP=""
+    GI_ADMIN=""
+    return 0
+}
+
+# Build the checkout at $GI_TMP/tree; on failure set GI_WHY, return 1.
+index_checkout_make() {
+    local idx tree base real root co src f
+    local -a mods
+    idx="${GIT_INDEX_FILE:-}"
+    if [[ -z "$idx" ]]; then
+        idx="$(git rev-parse --git-path index 2>/dev/null)" || { GI_WHY="no index"; return 1; }
+    fi
+    [[ "$idx" == /* ]] || idx="$PWD/$idx"
+    GI_TMP="$(mktemp -d "${TMPDIR:-/tmp}/gates-index.XXXXXX" 2>/dev/null)" \
+        || { GI_TMP=""; GI_WHY="mktemp -d failed"; return 1; }
+    # Never inside the project (a TMPDIR there): its tree would show it.
+    if ! real="$(cd "$GI_TMP" && pwd -P)" || ! root="$(cd "$PROJECT_ROOT" && pwd -P)"; then
+        GI_WHY="cannot resolve the temporary directory"
+        return 1
+    fi
+    if [[ "$real/" == "$root/"* ]]; then
+        rm -rf "$GI_TMP"
+        GI_TMP="$(mktemp -d /tmp/gates-index.XXXXXX 2>/dev/null)" \
+            || { GI_TMP=""; GI_WHY="mktemp -d failed"; return 1; }
+    fi
+    co="$GI_TMP/tree"
+    cp "$idx" "$GI_TMP/index" 2>/dev/null || { GI_WHY="cannot read the index ($idx)"; return 1; }
+    tree="$(GIT_INDEX_FILE="$GI_TMP/index" git write-tree 2>/dev/null)" \
+        || { GI_WHY="git write-tree failed"; return 1; }
+    # On an unborn branch an empty commit stands in for HEAD, so the whole
+    # tree is staged, as it is in the commit.
+    if ! base="$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)"; then
+        base="$(GIT_AUTHOR_NAME=gates GIT_AUTHOR_EMAIL=gates@invalid \
+            GIT_COMMITTER_NAME=gates GIT_COMMITTER_EMAIL=gates@invalid \
+            git commit-tree -m 'gates: empty base' "$(git mktree </dev/null)" 2>/dev/null)" \
+            || { GI_WHY="cannot make a base commit for an unborn branch"; return 1; }
+    fi
+    # --no-checkout writes no file, so no post-checkout hook runs.
+    (
+        git_env_clear
+        git -C "$PROJECT_ROOT" worktree add -q --detach --no-checkout "$co" "$base"
+    ) >/dev/null 2>&1 || { GI_WHY="git worktree add failed"; return 1; }
+    GI_ADMIN="$(git_env_clear; git -C "$co" rev-parse --absolute-git-dir 2>/dev/null)" || GI_ADMIN=""
+    (
+        git_env_clear
+        cd "$co" && git read-tree --reset -u "$tree"
+    ) >/dev/null 2>&1 || { GI_WHY="cannot check out the staged tree"; return 1; }
+    # The runtime files the tree lacks, and the kept output of earlier
+    # runs; not the attestation log or the lock, which are the project's.
+    src="$PROJECT_ROOT/.specify/gates"
+    while IFS= read -r -d '' f; do
+        f="${f#./}"
+        [[ -e "$co/.specify/gates/$f" || -L "$co/.specify/gates/$f" ]] && continue
+        { mkdir -p "$(dirname "$co/.specify/gates/$f")" && cp -p "$src/$f" "$co/.specify/gates/$f"; } 2>/dev/null \
+            || { GI_WHY="cannot copy .specify/gates/$f"; return 1; }
+    done < <(cd "$src" && find . -path ./.lock -prune -o \( -type f -o -type l \) \
+        ! -name attestations.jsonl ! -name '.attestations.jsonl.*' -print0)
+    if [[ -d "$PROJECT_ROOT/node_modules" && ! -e "$co/node_modules" && ! -L "$co/node_modules" ]]; then
+        mods=()
+        while IFS= read -r -d '' f; do
+            mods[${#mods[@]}]="$f"
+        done < <(find "$PROJECT_ROOT/node_modules/" -mindepth 1 -maxdepth 1 -print0)
+        mkdir "$co/node_modules" 2>/dev/null || { GI_WHY="cannot create node_modules"; return 1; }
+        if [[ ${#mods[@]} -gt 0 ]]; then
+            ln -s "${mods[@]}" "$co/node_modules/" 2>/dev/null || { GI_WHY="cannot link node_modules"; return 1; }
+        fi
+    fi
+    return 0
+}
+
+# Carry the checkout run's attestation and kept output into the project;
+# the output directory ends as the run left it, as it would in place.
+index_checkout_keep() {
+    local from="$GI_TMP/tree/.specify/gates" to="$PROJECT_ROOT/.specify/gates" max f
+    if [[ -s "$from/attestations.jsonl" ]]; then
+        max="$(gates_policy_section_get attestation max_records 2>/dev/null || true)"
+        [[ -n "$max" ]] || max=200
+        if ! (
+            set +e
+            # shellcheck source=/dev/null disable=SC1091
+            source "$RUNTIME/lib/attest.sh" || exit 1
+            while IFS= read -r f; do
+                [[ -z "$f" ]] && continue
+                gates_attest_append "$f" "$to/attestations.jsonl" "$max" || exit 1
+            done <"$from/attestations.jsonl"
+        ); then
+            echo "gates: warning: could not write $to/attestations.jsonl, so this run left no evidence record (gate outcome unaffected)" >&2
+        fi
+    fi
+    if [[ -d "$from/output" ]] && mkdir -p "$to/output" 2>/dev/null; then
+        [[ -f "$to/output/.gitignore" ]] || printf '*\n' >"$to/output/.gitignore" 2>/dev/null || true
+        for f in "$to/output"/*.log; do
+            if [[ -e "$f" && ! -e "$from/output/${f##*/}" ]]; then rm -f "$f"; fi
+        done
+        for f in "$from/output"/*.log; do
+            if [[ -e "$f" ]]; then cp "$f" "$to/output/" 2>/dev/null || true; fi
+        done
+    fi
+    return 0
+}
+
+# The key, from the policy the other git toggles read.
+GATE_INDEX=false
+if command -v gates_policy_section_get >/dev/null 2>&1; then
+    [[ "$(gates_policy_section_get git gate_index)" == "true" ]] && GATE_INDEX=true
+fi
+
 # --- Shared quality gate (identical to the agent and CI boundaries) ---
 PARTIAL=""
 if [[ "${GATES_SKIP:-0}" == "1" ]]; then
@@ -278,18 +429,56 @@ if [[ "${GATES_SKIP:-0}" == "1" ]]; then
 elif [[ "$RUNTIME_FALLBACK" -eq 1 ]]; then
     # verify.sh judges a projected tree; this one has none (#316).
     echo "gates: the quality gate (verify.sh) did not run: this worktree has no gates runtime of its own; the checks above used the main worktree's ($RUNTIME)" >&2
-elif [[ -x "$PROJECT_ROOT/.specify/gates/verify.sh" ]] \
+elif [[ "$GATE_INDEX" != "true" && -x "$PROJECT_ROOT/.specify/gates/verify.sh" ]] \
     && PARTIAL="$(staged_and_unstaged)" && [[ -n "$PARTIAL" ]]; then
     # The gate would pass or fail on the tree copy of these files while
     # the commit takes the staged copy: a file staged unformatted and then
     # formatted passed here and failed the same check in CI. Refused
-    # before the gate runs; gating the index itself is not built.
+    # before the gate runs, unless git.gate_index has the gate judge the
+    # staged tree (below).
     echo "BLOCKED: $(grep -c '' <<<"$PARTIAL") file(s) in this commit also have unstaged changes:" >&2
     awk 'NR <= 10 { print "    " $0 } END { if (NR > 10) print "    and " (NR - 10) " more" }' <<<"$PARTIAL" >&2
     echo "  The quality gate judges the working tree and the commit takes the index, so it could pass here and fail in CI; it did not run." >&2
     echo "  git add them, or stash the rest (git stash push --keep-index), then commit again." >&2
     echo "  A partial commit of one file (git add -p, git commit -p) is this case: stash the unstaged part first." >&2
+    echo "  Or set git.gate_index to true in the policy: the gate then judges the staged tree, and a partial commit is judged on what it commits." >&2
     ERRORS=$((ERRORS + 1))
+elif [[ "$GATE_INDEX" == "true" && -x "$PROJECT_ROOT/.specify/gates/verify.sh" ]]; then
+    trap 'index_checkout_remove' EXIT
+    trap 'index_checkout_remove; exit 129' HUP
+    trap 'index_checkout_remove; exit 130' INT
+    trap 'index_checkout_remove; exit 143' TERM
+    if ! index_checkout_make; then
+        echo "BLOCKED: git.gate_index: cannot check out the staged tree to judge it ($GI_WHY); the quality gate did not run" >&2
+        ERRORS=$((ERRORS + 1))
+    elif [[ ! -x "$GI_TMP/tree/.specify/gates/verify.sh" ]]; then
+        echo "BLOCKED: git.gate_index: the staged tree's .specify/gates/verify.sh is not executable; the quality gate did not run" >&2
+        ERRORS=$((ERRORS + 1))
+    else
+        echo "Pre-commit: running quality gate (verify.sh --boundary git) on the staged tree (git.gate_index)..."
+        GATE_ENV=()
+        if [ -t 2 ] && [[ -z "${GATES_PROGRESS+set}" ]]; then
+            GATE_ENV=(env GATES_PROGRESS=/dev/stderr)
+        fi
+        VERIFY_RC=0
+        (
+            git_env_clear
+            cd "$GI_TMP/tree" || exit 1
+            export CLAUDE_PROJECT_DIR="$GI_TMP/tree"
+            ${GATE_ENV[@]+"${GATE_ENV[@]}"} "$GI_TMP/tree/.specify/gates/verify.sh" --boundary git
+        ) || VERIFY_RC=$?
+        index_checkout_keep
+        if [[ "$VERIFY_RC" -eq 3 ]]; then
+            echo "" >&2
+            echo "Quality gate inconclusive at the git boundary (see above): not passed, so the commit is refused. Nothing failed: a gate hung, or the machine was too loaded for it to finish." >&2
+            ERRORS=$((ERRORS + 1))
+        elif [[ "$VERIFY_RC" -ne 0 ]]; then
+            echo "" >&2
+            echo "Quality gate failed at the git boundary on the staged tree (see above)." >&2
+            ERRORS=$((ERRORS + 1))
+        fi
+    fi
+    index_checkout_remove
 else
     VERIFY="$PROJECT_ROOT/.specify/gates/verify.sh"
     if [[ -x "$VERIFY" ]]; then

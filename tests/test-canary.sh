@@ -355,6 +355,35 @@ OUT_ST="$(CLAUDE_PROJECT_DIR="$STBAD" bash "$STBAD/.specify/gates/canary.sh" --o
 expect "a hook that lets the staged copy through: staged canary ACCEPTED, exit 1" \
     "$RC_ST:$(grep -c '^canary: staged -- ACCEPTED.*was committed' <<<"$OUT_ST" || true)" "1:1"
 
+# --- git.gate_index: the gate judges the staged tree (#378) ---
+echo ""
+echo "=== index canary (#378) ==="
+if have_node_linters; then
+    IXJSON="$(CLAUDE_PROJECT_DIR="$FIX" bash "$FIX/.specify/gates/canary.sh" --json --only index)"
+    expect "healthy fixture: index canary blocked" \
+        "$(jq -r '"\(.canaries[0].status) \(.failed)"' <<<"$IXJSON")" "blocked 0"
+    # A hook that ignores the key keeps the staged-and-unstaged refusal.
+    IXBAD="$WORKDIR/index-ignored"
+    project_fixture "$IXBAD"
+    # shellcheck disable=SC2016  # the hook's own text, not an expansion
+    sed 's/git gate_index)" == "true" ]]/git gate_index)" == "never" ]]/' "$FIX/.specify/gates/hooks/pre-commit" \
+        >"$IXBAD/.specify/gates/hooks/pre-commit"
+    RC_IX=0
+    OUT_IX="$(CLAUDE_PROJECT_DIR="$IXBAD" bash "$IXBAD/.specify/gates/canary.sh" --only index 2>&1)" || RC_IX=$?
+    expect "a hook that ignores git.gate_index: index canary ACCEPTED, exit 1" \
+        "$RC_IX:$(grep -c '^canary: index -- ACCEPTED.*the key is not honoured' <<<"$OUT_IX" || true)" "1:1"
+    # A hook that runs the gate on the working tree with the key on.
+    # shellcheck disable=SC2016  # the hook's own text, not an expansion
+    sed 's#cd "\$GI_TMP/tree" || exit 1#cd "$PROJECT_ROOT" || exit 1#; s#export CLAUDE_PROJECT_DIR="\$GI_TMP/tree"#export CLAUDE_PROJECT_DIR="$PROJECT_ROOT"#' \
+        "$FIX/.specify/gates/hooks/pre-commit" >"$IXBAD/.specify/gates/hooks/pre-commit"
+    RC_IX=0
+    OUT_IX="$(CLAUDE_PROJECT_DIR="$IXBAD" bash "$IXBAD/.specify/gates/canary.sh" --only index 2>&1)" || RC_IX=$?
+    expect "a hook that judges the working tree: index canary ACCEPTED, exit 1" \
+        "$RC_IX:$(grep -c '^canary: index -- ACCEPTED.*was committed' <<<"$OUT_IX" || true)" "1:1"
+else
+    echo "SKIP: index canary (npm ci has not run)"
+fi
+
 # --- #293: gate commands in a linked worktree build their own repository ---
 echo ""
 echo "=== worktree canary (#293) ==="

@@ -70,6 +70,10 @@ unset GATES_TIMELINE GATES_PROGRESS
 #              afterwards, committed without the later change
 #                                     -> pre-commit, before the quality
 #                                        gate judges the tree copy (blocked)
+#   index   -- with git.gate_index on, a Markdown file staged unformatted
+#              and formatted in the working tree afterwards
+#                                     -> pre-commit quality gate on the
+#                                        staged tree (prettier, blocked)
 #
 # Usage:
 #   canary.sh [--json] [--only <id>[,<id>...]]
@@ -98,7 +102,7 @@ done
 CANARY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 
-CANARY_SET="format markdown shell bash protect prhook bulk local secret credential protected branding pr spec errexit contract project covered worktree staged"
+CANARY_SET="format markdown shell bash protect prhook bulk local secret credential protected branding pr spec errexit contract project covered worktree staged index"
 
 if [[ -n "$ONLY" ]]; then
     IFS=',' read -r -a _only_ids <<<"$ONLY"
@@ -930,6 +934,59 @@ run_staged_canary() {
 }
 
 # ---------------------------------------------------------------------------
+# Index canary (#378): with git.gate_index on, pre-commit judges a checkout
+# of the staged tree. A Markdown file staged unformatted and formatted in
+# the working tree afterwards must be refused by the prettier gate run on
+# the staged copy, not by the staged-and-unstaged refusal, which the key
+# turns off: a gate that judged the tree would pass it.
+# ---------------------------------------------------------------------------
+run_index_canary() {
+    local pre
+    if ! pre="$(pre_commit_hook)"; then
+        record index skipped "pre-commit hook not found — git boundary not projected (git.gate_index)" 1
+        return 0
+    fi
+    if [[ -z "$(host_tool_bin prettier)" ]]; then
+        if host_policy_enables prettier; then
+            record index skipped "prettier is policy-enabled but not installed — enforcement gap (git.gate_index)$(host_install_step prettier)" 1
+        else
+            record index skipped "prettier not installed and not policy-enabled" 0
+        fi
+        return 0
+    fi
+    local d="$WORKDIR/index" hooks out rc=0
+    project_sandbox "$d" '{ "hooks": { "prettier": { "include": ["**/*.md"], "orchestrator": "none", "severity": "error" }, "verify-quality": { "orchestrator": "none", "severity": "error" } }, "git": { "block_main_commits": false, "gate_index": true } }'
+    # The node_modules link stays out of the commits; the hook links the
+    # sandbox's install into its checkout.
+    printf 'node_modules\n' >"$d/.gitignore" || setup_fail "index ignore"
+    git init -q "$d" >/dev/null 2>&1 || setup_fail "index git init"
+    git -C "$d" checkout -q -b canary-probe 2>/dev/null || setup_fail "index branch"
+    git -C "$d" config user.email canary@example.invalid
+    git -C "$d" config user.name "gates-canary"
+    printf '# Probe\n\nSeed.\n' >"$d/probe.md" || setup_fail "index probe"
+    (cd "$d" && git add -A && git commit -q -m 'chore: canary index seed') >/dev/null 2>&1 \
+        || setup_fail "index seed commit"
+    hooks="$(git -C "$d" rev-parse --git-path hooks)" || setup_fail "index hooks path"
+    [[ "$hooks" == /* ]] || hooks="$d/$hooks"
+    { mkdir -p "$hooks" && cp "$pre" "$hooks/pre-commit" && chmod +x "$hooks/pre-commit"; } \
+        || setup_fail "index install hook"
+    printf '#  Probe\n\n\nStaged unformatted.\n' >"$d/probe.md"
+    git -C "$d" add probe.md || setup_fail "index stage"
+    printf '# Probe\n\nFormatted in the tree.\n' >"$d/probe.md"
+    out="$(cd "$d" && CLAUDE_PROJECT_DIR="$d" git commit -q -m 'chore: canary index probe' 2>&1)" || rc=$?
+    if [[ "$rc" -ne 0 ]] && grep -q 'on the staged tree' <<<"$out" \
+        && grep -q '\[fail\] prettier' <<<"$out"; then
+        record index blocked "pre-commit's prettier gate refused a file staged unformatted, judged on the staged tree (git.gate_index)" 0
+    elif [[ "$rc" -ne 0 ]] && grep -q 'also have unstaged changes' <<<"$out"; then
+        record index accepted "with git.gate_index on, the commit was refused for unstaged changes instead of judged on the staged tree — the key is not honoured" 1
+    elif [[ "$rc" -ne 0 ]]; then
+        record index accepted "the commit was refused, but not by the prettier gate on the staged tree (exit $rc)" 1
+    else
+        record index accepted "a file staged unformatted and formatted in the tree was committed — with git.gate_index on, the gate judged the tree copy, not what the commit holds" 1
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # Run + report
 # ---------------------------------------------------------------------------
 for id in $CANARY_SET; do
@@ -955,6 +1012,7 @@ for id in $CANARY_SET; do
         covered) run_covered_canary ;;
         worktree) run_worktree_canary ;;
         staged) run_staged_canary ;;
+        index) run_index_canary ;;
     esac
 done
 
