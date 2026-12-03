@@ -50,7 +50,10 @@ boundary runs less only where the policy says so, and names what it skipped
 not the commit, so its half holds when the working tree matches what is
 committed; the pre-commit hook refuses a commit of a file that also has
 unstaged changes, and warns when other tracked changes are left out of
-the commit or untracked files exist. One difference is by design: a
+the commit or untracked files exist. With `git.gate_index` on, the git
+boundary judges a temporary checkout of the staged tree instead, so a
+partial commit (`git add -p`) is judged on what it commits
+([details](docs/how-it-works.md#2-the-git-boundary)). One difference is by design: a
 linter the policy enables but that is not installed is skipped at the
 agent boundary and fails at git and ci. `tests/test-parity.sh` asserts it: with
 nothing declared, identical results at every boundary, and no boundary
@@ -125,7 +128,7 @@ self-evidencing:
   in `--json`: the policy's SHA-256, and per gate the resolved binary,
   detected version, lockfile pin, candidate vs checked file counts,
   result, and duration. Evidence, never file contents.
-- **Canaries** — `canary.sh` plants 20 known violations in disposable
+- **Canaries** — `canary.sh` plants 21 known violations in disposable
   sandboxes (dirty and lint-failing files, dangerous tool calls with and
   without jq, staged secrets, undeclared protected changes, branding,
   failing accept blocks, a tampered effective policy, and more) and requires

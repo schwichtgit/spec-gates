@@ -107,6 +107,12 @@
           "x-since": "0.6.0",
           "description": "Let the agent run git push --force-with-lease (that exact form; never --force, -f, --force-with-lease=<ref>, a +refspec, --mirror or --all) when it names the remote and only branches other than main, master and the remote's default branch (refs/remotes/<remote>/HEAD, which must be known). Every other force push stays refused. Weakens enforcement: under a policy contract, turning it on is a weakening deviation."
         },
+        "gate_index": {
+          "type": "boolean",
+          "default": false,
+          "x-since": "0.8.0",
+          "description": "Have pre-commit run the quality gate (verify.sh --boundary git) on a temporary checkout of the staged tree instead of the working tree, so a partial commit (git add -p) is judged on what it commits. Off, a commit whose files also have unstaged changes is refused before the gate runs. The checkout lives outside the project and is removed afterwards; it carries the projected runtime and links the project's top-level node_modules, but no other untracked or ignored file. Strengthens enforcement: under a policy contract, turning it off over a baseline that has it on is a weakening deviation."
+        },
         "ai_branding": {
           "type": "object",
           "additionalProperties": false,
