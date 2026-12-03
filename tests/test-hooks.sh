@@ -12,6 +12,8 @@ set -euo pipefail
 #           dirs and assert the fail-open / fail-closed contract end to end.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=tests/lib/tools.sh
+source "$REPO_ROOT/tests/lib/tools.sh"
 HOOKS="$REPO_ROOT/extension/runtime/hooks/claude"
 GITHOOKS="$REPO_ROOT/extension/runtime/hooks/git"
 
@@ -170,7 +172,7 @@ toolpath() { # <dir> <excluded-tool>... -> builds <dir> with symlinks
         skip=0
         for x in "$@"; do [[ "$t" == "$x" ]] && skip=1; done
         [[ "$skip" -eq 1 ]] && continue
-        command -v "$t" >/dev/null 2>&1 && ln -sf "$(command -v "$t")" "$dir/$t"
+        _tb="$(gates_test_bin "$t")" && [[ -n "$_tb" ]] && ln -sf "$_tb" "$dir/$t"
     done
 }
 NOJQ="$WORKDIR/path-nojq"; toolpath "$NOJQ" jq
@@ -1984,7 +1986,7 @@ mv "$LR/.specify/gates/lib/local-hooks.sh.off" "$LR/.specify/gates/lib/local-hoo
 NOBASH="$WORKDIR/path-nobash"
 toolpath "$NOBASH"
 for t in mktemp mkfifo sleep rm kill mkdir sort cut ls env ps; do
-    command -v "$t" >/dev/null 2>&1 && ln -sf "$(command -v "$t")" "$NOBASH/$t"
+    _tb="$(gates_test_bin "$t")" && [[ -n "$_tb" ]] && ln -sf "$_tb" "$NOBASH/$t"
 done
 NB="$WORKDIR/nobash-rules"
 project_runtime "$NB" "true"

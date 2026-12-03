@@ -13,6 +13,8 @@ set -euo pipefail
 # All fixtures use local plain-path git remotes -- no network anywhere.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=tests/lib/tools.sh
+source "$REPO_ROOT/tests/lib/tools.sh"
 
 PASS=0
 FAIL=0
@@ -192,7 +194,7 @@ CLAUDE_PROJECT_DIR="$D" bash "$D/.specify/gates/contract.sh" sync >/dev/null
 NOSHA="$WORKDIR/path-nosha"
 mkdir -p "$NOSHA"
 for t in bash sh jq git cat grep sed awk head tail tr wc dirname basename mktemp rm cp mv env sort uniq cut date find mkdir; do
-    p="$(type -P "$t" 2>/dev/null)" && ln -sf "$p" "$NOSHA/$t"
+    p="$(gates_test_bin "$t")" && [[ -n "$p" ]] && ln -sf "$p" "$NOSHA/$t"
 done
 OUT="$(PATH="$NOSHA" gate_out "$D")"
 expect_contains "no SHA-256 tool: blocks" "$OUT" "EXIT=2"
