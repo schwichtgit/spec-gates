@@ -111,6 +111,14 @@ _gates_local_exec() {
         # calls setsid leaves the group and is out of reach. The job around
         # the rule outlives a TERM to that group (a handler, not an ignore,
         # so the rule still gets the signal) and reports its status.
+        # A trace on descriptor 5 to 7 would go into the FIFOs below
+        # (gates_trace_fd_move in lib/watch.sh, not sourced here).
+        case "${BASH_XTRACEFD:-}" in
+            5 | 6 | 7)
+                exec 9>&"$BASH_XTRACEFD"
+                BASH_XTRACEFD=9
+                ;;
+        esac
         set -m
         exec 6<>"$fifo" 5<>"$errf.leased"
         SECONDS=0

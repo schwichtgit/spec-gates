@@ -118,6 +118,23 @@ gates_git_env_clear() {
     for v in $GATES_GIT_LOCAL_ENV; do unset "$v"; done
 }
 
+# A shell traced with BASH_XTRACEFD writes its trace to that descriptor.
+# The watched-command subshells here, in lib/spec-gate.sh and in
+# lib/local-hooks.sh reuse descriptors 5 to 7 for their status FIFOs and
+# output, so a trace on one of them (bashcov picks a free descriptor,
+# often 6) went into the FIFO, and its first line was read as the exit
+# status: the watcher then waited for a command it should have stopped.
+# Call this first in such a subshell: it moves the trace to descriptor 9.
+# bash 3.2 has no BASH_XTRACEFD, and then this does nothing.
+gates_trace_fd_move() {
+    case "${BASH_XTRACEFD:-}" in
+        5 | 6 | 7)
+            exec 9>&"$BASH_XTRACEFD"
+            BASH_XTRACEFD=9
+            ;;
+    esac
+}
+
 # Stop process group <pgid>: TERM, a two-second grace, then KILL.
 gates_group_stop() { # <pgid>
     local n=0
@@ -169,6 +186,7 @@ gates_run_watched() { # <timeout-s> <outfile> <cmd...>
         return 1
     fi
     (
+        gates_trace_fd_move
         set -m
         exec 6<>"$fifo"
         # The job's own stdio is /dev/null, so it never holds a caller's

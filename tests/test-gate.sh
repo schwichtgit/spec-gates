@@ -1232,6 +1232,12 @@ watched 10 "$WO" sh -c 'echo to-stdout; echo to-stderr >&2' >/dev/null
 expect "stdout and stderr go to the file" "$(tr '\n' ' ' <"$WO")" "to-stdout to-stderr "
 expect "stdin is /dev/null" "$(echo piped | watched 10 "$WO" cat >/dev/null; wc -c <"$WO" | tr -d ' ')" 0
 expect "a command exiting 124 by itself is not a timeout" "$(watched 10 "$WO" sh -c 'exit 124' | cut -d'|' -f1,2)" "124|"
+# A shell traced through descriptor 6, as bashcov sets it up, keeps its
+# trace out of the status FIFO: the limit still stops the command. Without
+# the move the first trace line was read as the status, and the watcher
+# waited for the whole command. bash 3.2 has no BASH_XTRACEFD.
+W="$(exec 6>/dev/null; BASH_XTRACEFD=6; set -x; watched 2 "$WO" sleep 20 2>/dev/null)"
+expect "a trace on descriptor 6 does not hide the time limit" "${W%%|*}" 124
 W="$(watched 2 "$WO" sleep 30)"
 expect "sleep 30 under a 2 s limit returns 124" "${W%%|*}" 124
 expect_detail="$(cut -d'|' -f2 <<<"$W")"

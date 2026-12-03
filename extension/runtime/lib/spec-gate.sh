@@ -948,6 +948,7 @@ gates_spec_run_block() { # <cmdfile> <timeout-s> <root> <outfile>
         return 1
     fi
     (
+        gates_trace_fd_move
         set -m
         exec 6<>"$status" 5<>"$leased"
         SECONDS=0
