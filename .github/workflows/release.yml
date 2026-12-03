@@ -1,12 +1,6 @@
-# Builds the installable extension package on every version tag. The spec-kit
-# installer resolves extension.yml at the archive root (descending at most one
-# directory), and this repo keeps the manifest in extension/ — so the source
-# archive does not install and the release must carry a flat asset:
-#   gates-X.Y.Z.zip
-#   └── gates/
-#       ├── extension.yml
-#       ├── commands/  runtime/  ci/  constitution/
-#       ├── README.md  LICENSE
+# Builds the installable extension package on every version tag. The source
+# archive does not install, so the release carries a flat asset,
+# gates-X.Y.Z.zip, built by .github/scripts/build-package.sh (layout there).
 # Fail-closed like everything else here: a tag whose version does not match
 # extension.yml is refused, not papered over.
 name: Release
@@ -35,27 +29,11 @@ jobs:
             exit 1
           fi
 
+      # The same script builds the package for tests/test-package.sh and
+      # the Linux end-to-end CI job, and checks the zip carries every file
+      # the commands depend on (issue #31).
       - name: Build the flat extension package
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          mkdir -p dist/gates
-          cp -R extension/extension.yml extension/commands extension/runtime extension/ci extension/constitution dist/gates/
-          # Dotfile: keeps our vendored markdown out of a consumer's repo-wide
-          # lint sweep (nearest-config resolution). cp -R above skips it.
-          cp extension/.markdownlint-cli2.jsonc dist/gates/
-          cp README.md LICENSE CHANGELOG.md dist/gates/
-          (cd dist && zip -qr "gates-$VERSION.zip" gates)
-          # Sanity: the manifest AND every consumable the commands depend on
-          # must be present — the constitution corpus was silently missing
-          # from the 0.3.0 asset (issue #31), leaving the guided session
-          # unrunnable on stock installs.
-          # The listing is read once: `unzip -l | grep -q` can fail on
-          # SIGPIPE under pipefail (#117).
-          LISTING="$(unzip -l "dist/gates-$VERSION.zip")"
-          for probe in gates/extension.yml gates/CHANGELOG.md gates/constitution/manifest.yml gates/runtime/constitution.sh gates/runtime/pr-check.sh gates/runtime/project.sh gates/runtime/install-shellcheck.sh gates/runtime/shellcheck.sha256 gates/runtime/lib/manifest.sh gates/runtime/lib/known-releases.sha256 gates/runtime/lib/message.sh gates/runtime/hooks/git/stub.sh gates/runtime/hooks/git/pre-commit gates/runtime/hooks/git/commit-msg gates/runtime/hooks/git/pre-merge-commit gates/.markdownlint-cli2.jsonc; do
-            grep -qF "$probe" <<<"$LISTING" \
-              || { echo "::error::package sanity check failed: $probe missing from zip"; exit 1; }
-          done
+        run: bash .github/scripts/build-package.sh dist
 
       - name: Checksum and sign the package (sigstore keyless)
         run: |
