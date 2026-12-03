@@ -117,6 +117,25 @@ expect "markdown-link attribution line in the PR body -> exit 1" \
     "$(run "${GH[@]}" GATES_PR_TITLE="feat: x" GATES_PR_BODY="Adds a."$'\n\n'"Generated with [Claude Code](https://claude.com/claude-code)$DECL")" 1
 expect "the linked attribution line is the reported violation" \
     "$(grep -c 'Agent attribution line detected' "$WORKDIR/out.txt")" 1
+# #392: attribution inside a fenced block is judged; a plain term or the
+# standalone name inside code is quoted text and passes (#356).
+FENCE='```'
+expect "'drafted by' in a fenced block of the PR body -> exit 1" \
+    "$(run "${GH[@]}" GATES_PR_TITLE="feat: x" GATES_PR_BODY="Adds a."$'\n\n'"$FENCE"$'\nDrafted by Claude.\n'"$FENCE$DECL")" 1
+expect "the fenced 'drafted by' is the reported violation" \
+    "$(grep -c "Standalone 'Claude' detected" "$WORKDIR/out.txt")" 1
+expect "an assisted-by trailer in a fenced block of the PR body -> exit 1" \
+    "$(run "${GH[@]}" GATES_PR_TITLE="feat: x" GATES_PR_BODY="Adds a."$'\n\n'"$FENCE"$'\n  Assisted-by: Copilot\n'"$FENCE$DECL")" 1
+expect "the fenced trailer is the reported violation" \
+    "$(grep -c 'AI branding detected (Copilot)' "$WORKDIR/out.txt")" 1
+expect "a no-reply address in a fenced block of the PR body -> exit 1" \
+    "$(run "${GH[@]}" GATES_PR_TITLE="feat: x" GATES_PR_BODY="Adds a."$'\n\n'"$FENCE"$'\nnoreply@anthropic.com\n'"$FENCE$DECL")" 1
+expect "the fenced address is the reported violation" \
+    "$(grep -c 'AI branding detected (Anthropic)' "$WORKDIR/out.txt")" 1
+expect "a term in a code span of the PR body -> exit 0 (#356)" \
+    "$(run "${GH[@]}" GATES_PR_TITLE="feat: x" GATES_PR_BODY="Ran \`copilot setup\`.$DECL")" 0
+expect "a render command in a fenced block of the PR body -> exit 0 (#356)" \
+    "$(run "${GH[@]}" GATES_PR_TITLE="feat: x" GATES_PR_BODY="Adds a."$'\n\n'"$FENCE"$'\nspecify init --integration claude\n'"$FENCE$DECL")" 0
 
 echo ""
 echo "=== GitLab merge_request context ==="
