@@ -28,6 +28,20 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   twice. An indented call in an if block now counts when it is followed
   by `|| exit` or run with `exec`, and a hook that calls gates itself
   counts whatever its manager's configuration says.
+- **README "Upgrade" names the minimum cosign version** (#390, found
+  downstream). The release bundle uses the Sigstore bundle format v0.3,
+  which `cosign verify-blob` reads from cosign 2.4.0 on; an older cosign
+  such as 2.2.1 fails on the bundle before checking anything. The README
+  and the release notes now say so.
+- **The release notes show the upgrade, not only the install** (#391,
+  found downstream). They opened with `specify extension add`, which
+  fails on a repository that already has the extension. The release
+  workflow's notes now add the upgrade steps right after the install
+  lines: remove keeping the configuration, add, `integration upgrade`
+  without `--force` first, and `project.sh`. README "Upgrade" and the
+  notes also say that `specify extension list` reports the vendored copy,
+  while the hooks keep running the projected one until `project.sh` runs:
+  a 0.7.0 install on WSL2 still failed on the old hook's input read.
 
 ## 0.7.0 — 2026-12-03
 
