@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-03
 
-**Status**: Draft
+**Status**: Complete
 
 **Input**: User description: "Tool manager resolution (GitHub issues #374
 and #377). When the project declares its toolchain in mise.toml or
@@ -61,7 +61,12 @@ Decided conservatively here (not covered by the round decisions):
   mise too old for `--dry-run`) is reported as its own [rec] with mise's
   message, never read as "nothing pending" and never as "pending".
 - Node is not a parity entry; doctor keeps its node pin note, which now
-  sees the node mise resolves.
+  sees the node mise resolves, and reports node as present when mise
+  resolves one that PATH lacks.
+- `mise which` answers from the project root with mise's whole
+  configuration, the user's global config included: a tool only the
+  global config provides is resolved through mise too, as `mise exec --`
+  would. Its pin, if any, is still read from the project's files only.
 
 ## User Scenarios & Testing _(mandatory)_
 
@@ -172,8 +177,9 @@ run fails (a [rec] with its message) and with one reporting nothing (an
   cannot wait; the error counts as no answer.
 - The formatter runs from a sub-package whose own directory has no mise
   config: the project root's config applies.
-- A mise config that declares only other tools: `mise which` names no gate
-  tool, so nothing changes for them.
+- A mise config that declares only other tools: `mise which` names a gate
+  tool only when mise provides it some other way (the user's global
+  config); otherwise nothing changes for it.
 - A tool declared in mise and in package.json: the `node_modules/.bin` copy
   runs and package-lock.json is its pin; a mise pin at another version is
   the conflicting-pin failure parity already reports (#260).

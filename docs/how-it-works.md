@@ -1730,6 +1730,33 @@ the gate cannot read (an unterminated string, a malformed table header, a
 line that is no `key = value`) fails it naming `file:line`. The reader
 is a small TOML subset in awk, so spec-gates adds no dependency for it.
 
+A pin only helps if the boundary runs the pinned tool. Agent and hook
+shells often lack an activated tool manager, so a project that pins its
+toolchain with mise got whatever was first on PATH. When the project root
+has a `mise.toml` or `.mise.toml` and mise is on PATH, the gates ask mise
+where each tool is (`mise which <tool>`, from the project root, standard
+input closed) and run that binary:
+
+| Tool              | Order                                    |
+| ----------------- | ---------------------------------------- |
+| prettier          | `node_modules/.bin`, mise, PATH          |
+| markdownlint-cli2 | `node_modules/.bin`, mise, PATH          |
+| shellcheck        | mise, a PATH shellcheck, the npm wrapper |
+| node              | mise, PATH                               |
+
+The npm tools keep their lockfile-pinned `node_modules` copy first, as
+`mise exec --` would, and run with the node mise resolves first on PATH;
+the post-edit formatter resolves the same way. Whatever mise cannot answer
+for (a tool it does not declare or has not installed, an untrusted config,
+no mise at all) resolves as before, and the parity gate still fails a
+fallback that drifts from an exact pin; a drift from a mise pin names
+`mise install`. The other mise config locations above are pin sources
+only, and `.tool-versions` never routes resolution through a tool
+manager. Doctor reports a root mise config without mise, the tools mise
+would install (`mise install --dry-run`: the first gate that runs one
+would install it on the gate's time) and a dry run that fails, each as a
+`[rec]`.
+
 ### Out of the project's lint scope
 
 Projection has a second cost that is easy to miss: our files now live in

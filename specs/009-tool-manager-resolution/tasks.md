@@ -162,10 +162,10 @@ run, never changing its exit code.
 
 ## Phase 6: Polish & cross-cutting concerns
 
-- [ ] T013 [P] Document resolution through mise (trigger, order, node, the fallback, parity's fix text, doctor's lines) in `docs/how-it-works.md` (Toolchain parity) and `README.md` (the linter prerequisites), and the order in `extension/commands/speckit.gates.doctor.md`
-- [ ] T014 [P] `CHANGELOG.md` `[Unreleased]`: `### Added` for resolution through mise (#374) and the pending-install [rec] (#377); `### Upgrading`: a project with a root `mise.toml` or `.mise.toml` and mise installed now runs the tools mise resolves (no policy key)
-- [ ] T015 Run test-attest and test-doctor, `bash .specify/gates/verify.sh --boundary ci` (the spec gate runs this feature's accept blocks once Complete), shellcheck, prettier and markdownlint on the changed files
-- [ ] T016 Set `**Status**: Complete` in `specs/009-tool-manager-resolution/spec.md` last
+- [x] T013 [P] Document resolution through mise (trigger, order, node, the fallback, parity's fix text, doctor's lines) in `docs/how-it-works.md` (Toolchain parity) and `README.md` (the linter prerequisites), and the order in `extension/commands/speckit.gates.doctor.md`
+- [x] T014 [P] `CHANGELOG.md` `[Unreleased]`: `### Added` for resolution through mise (#374) and the pending-install [rec] (#377); `### Upgrading`: a project with a root `mise.toml` or `.mise.toml` and mise installed now runs the tools mise resolves (no policy key)
+- [x] T015 Run test-attest and test-doctor, `bash .specify/gates/verify.sh --boundary ci` (the spec gate runs this feature's accept blocks once Complete), shellcheck, prettier and markdownlint on the changed files
+- [x] T016 Set `**Status**: Complete` in `specs/009-tool-manager-resolution/spec.md` last
 
 ---
 
