@@ -1196,6 +1196,92 @@ printf -- '- [x] T001 Must leave the repository alone\n\n  ```accept\n%s\n  ```\
 OUT="$(gate_out "$D")"
 expect_contains "removing a nested repo is named" "$OUT" "ignored files modified: cache/inner (changed"
 
+# An after-snapshot takes an ignored root's names over from the snapshot
+# before it when nothing under the root has a newer ctime than that
+# listing's marker (#395). An entry created deep in a root moves the ctime
+# of the directory that holds it, not the root's own: it is still named,
+# after any number of blocks that changed nothing, and so is the next
+# change, and one made between two blocks.
+D="$WORKDIR/iso-chain"
+mindfix chain
+# shellcheck disable=SC2016  # literal backticks
+mkfeature "$D" 500-iso Complete <<'EOF'
+- [x] T001 Leaves the repository alone
+
+  ```accept
+  true
+  ```
+
+- [x] T002 Leaves it alone too
+
+  ```accept
+  true
+  ```
+
+- [x] T003 Leaves it alone as well
+
+  ```accept
+  true
+  ```
+
+- [x] T004 Creates a file deep in an ignored directory
+
+  ```accept
+  : >cache/sub/deep/new
+  ```
+
+- [x] T005 Deletes another one
+
+  ```accept
+  rm cache/sub/g
+  ```
+EOF
+OUT="$(gate_out "$D")"
+expect_contains "#395: an entry created deep in an ignored root after unchanged blocks is named" \
+    "$OUT" "ignored files modified: cache/sub/deep/new (changed"
+expect_contains "#395: the next block's deletion is named" "$OUT" \
+    "ignored files modified: cache/sub/g (changed"
+expect "#395: each change is named by the block that made it only" \
+    "$(grep "^spec: 500-iso: \"T005" <<<"$OUT" | grep -c 'cache/sub/deep/new' || true) $(grep "^spec: 500-iso: \"T004" <<<"$OUT" | grep -c 'cache/sub/g ' || true)" "0 0"
+expect "#395: the unchanged blocks pass" "$(grep -c "^spec: 500-iso: \"T00[123].*FAILED" <<<"$OUT" || true)" 0
+expect "#395: the run leaves no ctime marker in the git dir" \
+    "$(find "$D/.git" -maxdepth 1 -name 'gates-spec-mark.*' | wc -l | tr -d ' ')" 0
+# The same chain through the block runner: five unchanged blocks list the
+# ignored roots once, for the first before-snapshot; an entry created
+# between two blocks is named by the second.
+D="$WORKDIR/iso-chainrun"
+mindfix chainrun
+printf 'true\n' >"$WORKDIR/chain-block.sh"
+# shellcheck disable=SC2016  # expanded by the inner bash
+OUT="$(bash -c '
+    source "$1/extension/runtime/lib/spec-gate.sh"
+    eval "orig_$(declare -f gates_spec_ignored_names)"
+    gates_spec_ignored_names() { echo x >>"$LISTED"; orig_gates_spec_ignored_names "$@"; }
+    LISTED="$3.listed"
+    : >"$LISTED"
+    for k in 1 2 3 4 5; do
+        gates_spec_run_block "$4" 30 "$2" "$3.$k" || echo "block $k: $SPEC_BLOCK_DETAIL"
+    done
+    echo "listings: $(wc -l <"$LISTED" | tr -d " ")"
+    : >"$2/cache/sub/deep/between"
+    rc=0
+    gates_spec_run_block "$4" 30 "$2" "$3.6" || rc=$?
+    echo "block 6: $rc $SPEC_BLOCK_DETAIL"
+    gates_spec_snap_drop
+    echo "markers: $(find "$2/.git" -maxdepth 1 -name "gates-spec-mark.*" | wc -l | tr -d " ")"
+    ' _ "$REPO_ROOT" "$D" "$WORKDIR/chain.out" "$WORKDIR/chain-block.sh" 2>&1)"
+expect_contains "#395: five unchanged blocks list the ignored roots once" "$OUT" "listings: 1"
+expect_contains "#395: an entry created between two blocks is named by the second" "$OUT" \
+    "block 6: 3 ignored files modified: cache/sub/deep/between"
+expect_contains "#395: the block runner's markers go with the chain" "$OUT" "markers: 0"
+# git lists skills/, skills/x/ and skills/x/.claude/ as ignored roots; each
+# name is listed once, so a file there replaced by a directory of its name
+# is seen (listed under three roots, both read as directories).
+OUT="$(mindblock mindswap '  rm skills/x/.claude/settings.local.json
+  mkdir skills/x/.claude/settings.local.json')"
+expect_contains "a file replaced by a directory under nested ignored roots is named" "$OUT" \
+    "ignored files modified: skills/x/.claude/settings.local.json (changed"
+
 # Ignored files and the boundary (found downstream): a tool of the session
 # that writes ignored state while the Stop hook runs made whichever
 # criterion was running fail. At the agent boundary a block whose only

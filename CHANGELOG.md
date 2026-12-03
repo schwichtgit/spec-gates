@@ -8,6 +8,23 @@ never touches `.specify/gates/policy.json`. New policy keys take the
 defaults stated here until you set them. Releases before 0.3.3 are
 described in their [GitHub release notes](https://github.com/schwichtgit/spec-gates/releases).
 
+## [Unreleased]
+
+### Fixed
+
+- **Accept blocks no longer list every ignored entry at every block**
+  (#395). Since 0.7.0 (#360) each snapshot listed every name under every
+  ignored directory, and every block takes one: with an ignored
+  `node_modules` of 120,000 entries a no-op block took 1.5 s instead of
+  1.0 s on macOS, more on a slow filesystem, for each block the Stop hook
+  runs. The names are now listed for a block's own before-snapshot (the
+  first of a run); an after-snapshot lists again only an ignored
+  directory under which the existing ctime walk finds a change, and
+  takes the other names over. Created and deleted
+  entries are still named as in 0.7.0. A name under nested ignored
+  directories is listed once, so a file there replaced by a directory of
+  its name is now seen.
+
 ## 0.7.0 — 2026-12-03
 
 ### Upgrading
