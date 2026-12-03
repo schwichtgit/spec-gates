@@ -22,6 +22,26 @@ ask() {
 
 trap 'ask "validate-bash.sh failed unexpectedly (line $LINENO); run /speckit.gates.doctor"' ERR
 
+# A parse step whose output a check reads fails closed: a non-zero status
+# is recorded (the first, as "<step> <status>") and the command then asks,
+# since the check saw nothing. Where the output feeds a loop through a
+# process substitution, whose status bash drops, the step's last line is
+# "$PF <step> <status>" instead. GATES_TEST_PARSE_FAIL=<step>, read only
+# under GATES_TEST=1 (which the agent cannot set, see GATES_WEAK_VARS),
+# makes that step fail so the tests can prove it.
+PARSE_FAIL=""
+PF=$'\001PARSEFAIL'
+parse_failed() { [[ -n "$PARSE_FAIL" ]] || PARSE_FAIL="$1"; }
+# pawk <step> <awk arguments>: awk as a parse step.
+pawk() {
+    local step="$1"
+    shift
+    if [[ "${GATES_TEST:-}" == 1 && "${GATES_TEST_PARSE_FAIL:-}" == "$step" ]]; then
+        return 3
+    fi
+    awk "$@"
+}
+
 # raw_field <name>: print the decoded value of the JSON string field <name>
 # from $INPUT without jq. A JSON string is a regular language, so the sed
 # match is exact for it; escapes are decoded below. Returns 1 when the
@@ -441,7 +461,8 @@ AWK
 # /dev/null`, `rm -f x 2>/dev/null`) is not an rm argument.
 # POSIX classes only: \b and \s differ between GNU grep (Linux/CI) and BSD
 # grep (macOS).
-RMCMD="$(printf '%s\n' "$COMMAND" | awk "$(quoted_heredoc_awk)" | awk -v mode=b "$INERT_AWK")"
+RMCMD="$(printf '%s\n' "$COMMAND" | awk "$(quoted_heredoc_awk)" | pawk rm-text -v mode=b "$INERT_AWK")" \
+    || parse_failed "rm-text $?"
 # shellcheck disable=SC2016
 RM_TARGET='(/|/\*|~|~/|~/\*|\$HOME|\$HOME/|\$HOME/\*|\$\{HOME\}|\$\{HOME\}/|"\$HOME"|"\$HOME/")'
 # shellcheck disable=SC2016  # the backtick is a literal segment end
@@ -856,6 +877,7 @@ if [[ -z "$BLOCKED" ]] && grep -qE '(^|[^[:alnum:]_.-])(rm|find)[[:space:]]' <<<
     _find_hit=""
     while IFS=$'\t' read -r _k _p _a _x; do
         case "$_k" in
+            "$PF "*) parse_failed "${_k#"$PF "}" ;;
             U) [[ -n "$RM_UNKNOWN" ]] || RM_UNKNOWN="$_p" ;;
             V) [[ -n "$RM_VAR" ]] || RM_VAR="$_p" ;;
             FU) [[ -n "$RM_FIND" ]] || RM_FIND="$_p, a start path this check cannot resolve" ;;
@@ -892,7 +914,7 @@ if [[ -z "$BLOCKED" ]] && grep -qE '(^|[^[:alnum:]_.-])(rm|find)[[:space:]]' <<<
     # $TMPDIR in a cd is temp by its name, as in rule 2: unset here, it
     # resolves to a stand-in under /tmp.
     done < <(RM_CWD="$_rm_cwd" RM_HOME="${HOME:-}" RM_ROOT="$LROOT" RM_TMP="${TMPDIR:-/tmp/TMPDIR}" \
-        awk "$(rm_rel_awk)" <<<"$RMCMD")
+        pawk rm-targets "$(rm_rel_awk)" <<<"$RMCMD" || printf '%s %s %s\n' "$PF" rm-targets "$?")
     if [[ -n "$_rm_hit" ]]; then
         BLOCKED="Destructive rm command on $_rm_hit"
     elif [[ -n "$_find_hit" ]]; then
@@ -917,7 +939,7 @@ remote's default branch is allowed."
 # is not inert text).
 FCMD="$COMMAND"
 if [[ "$COMMAND" == *push* ]]; then
-    FCMD="$(printf '%s\n' "$COMMAND" | awk -v mode=f "$INERT_AWK")"
+    FCMD="$(printf '%s\n' "$COMMAND" | pawk git-text -v mode=f "$INERT_AWK")" || parse_failed "git-text $?"
 fi
 # The option ends at a space, the end of the line, or the end of a shell
 # string or command (`bash -c "git push --force"`, `(git push -f)`).
@@ -1129,6 +1151,10 @@ git_scan() {
     local asg='^[A-Za-z_][A-Za-z0-9_]*='
     local -a w
     while IFS= read -r seg; do
+        if [[ "$seg" == "$PF "* ]]; then
+            printf '%s\n' "$seg"
+            continue
+        fi
         w=()
         read -r -a w <<<"$seg" || true
         n="${#w[@]}"
@@ -1501,7 +1527,7 @@ git_scan() {
                 printf 'LEASE %s\t%s\n' "$base" "${pos[*]:-}"
             fi
         fi
-    done < <(printf '%s\n' "$FCMD" | awk '
+    done < <(printf '%s\n' "$FCMD" | pawk git-scan '
         # A `...` substitution is an argument this cannot resolve: it
         # stands in as $SUBST, and its own text is scanned as a command.
         { s = $0; inner = ""
@@ -1520,10 +1546,14 @@ git_scan() {
               if (split(seg[k], f, " ") == 0) continue
               t = seg[k]; gsub(/["'"'"']/, "", t)
               if (f[1] == "cd" || f[1] == "pushd" || t ~ /git|HUSKY|LEFTHOOK|SKIP/) print seg[k]
-          } }')
+          } }' || printf '%s %s %s\n' "$PF" git-scan "$?")
     return 0
 }
 GIT_SCAN="$(git_scan)"
+if [[ "$GIT_SCAN" == *"$PF "* ]]; then
+    _pf="${GIT_SCAN#*"$PF "}"
+    parse_failed "${_pf%%$'\n'*}"
+fi
 DESTRUCT="$(awk '/^DESTRUCT / { sub(/^DESTRUCT /, ""); print; exit }' <<<"$GIT_SCAN")"
 if [[ -n "$DESTRUCT" ]]; then
     BLOCKED="$DESTRUCT (discards uncommitted work)"
@@ -1743,11 +1773,12 @@ protected_prefixes() {
     fi
     {
         if [[ -n "$DEGRADED" ]]; then
-            [[ -n "$RAW_EXTRA" ]] && printf '%s\n' "$RAW_EXTRA"
+            [[ -z "$RAW_EXTRA" ]] || printf '%s\n' "$RAW_EXTRA"
         elif [[ -f "$POLICY" ]]; then
             jq -r '(.protected_files.extra // [])[] | select(type == "string")' "$POLICY" 2>/dev/null || true
         fi
-    } | sed -e 's/[*?[].*$//' -e 's:/*$::' | awk 'length($0) > 0' || true
+    } | sed -e 's/[*?[].*$//' -e 's:/*$::' | pawk paths-prefixes 'length($0) > 0' \
+        || printf '%s %s %s\n' "$PF" paths-prefixes "$?"
 }
 # A verb counts after a separator, a path (/bin/rm) or the opening quote of
 # a shell string (sh -c 'rm ...', eval "rm ..."), not of any quoted text
@@ -1797,8 +1828,10 @@ normalize() { printf '%s\n' "$1" | awk -v root="$LROOT" -v rroot="${LREAL:-$LROO
           print }' \
     | tr '[:upper:]' '[:lower:]'; }
 NCMD="$(normalize "$COMMAND")"
-BCMD="$(normalize "$(printf '%s\n' "$COMMAND" | awk -v mode=b "$INERT_AWK")")"
-PCMD="$(normalize "$(printf '%s\n' "$COMMAND" | awk -v mode=p "$INERT_AWK")")"
+_bc="$(printf '%s\n' "$COMMAND" | pawk paths-text -v mode=b "$INERT_AWK")" || parse_failed "paths-text $?"
+BCMD="$(normalize "$_bc")"
+_bc="$(printf '%s\n' "$COMMAND" | pawk paths-text -v mode=p "$INERT_AWK")" || parse_failed "paths-text $?"
+PCMD="$(normalize "$_bc")"
 # A write redirect other than to /dev/null, /dev/std* or a file descriptor.
 WRITE_REDIRECT=1
 grep -q '>' <<<"$(sed -E -e 's#[0-9]*>>?[[:space:]]*/dev/(null|stdout|stderr|tty)##g' \
@@ -1871,8 +1904,8 @@ XP_AWK='
               }
               printf "\n"
           } }'
-_xp="$(awk "$XP_AWK" <<<"$NCMD_DQ")"
-[[ "$_xp" != *'$'* ]] || _xp="$(awk "$XP_AWK" <<<"$_xp")"
+_xp="$(pawk paths-expand "$XP_AWK" <<<"$NCMD_DQ")" || parse_failed "paths-expand $?"
+[[ "$_xp" != *'$'* ]] || _xp="$(pawk paths-expand "$XP_AWK" <<<"$_xp")" || parse_failed "paths-expand $?"
 [[ "$_xp" == "$NCMD_DQ" ]] || PCMD="$PCMD"$'\n'"$_xp"
 # pp_spelled <spelling> <anchored>: set _named, _entered and _redirect when
 # PCMD names <spelling> (or a parent of it) in a change, changes into it, or
@@ -1897,13 +1930,18 @@ pp_spelled() {
         # A parent directory counts only as a whole argument (or with a
         # glob under it) in the same command as the change, so `ls .specify
         # && rm build/x` stays allowed.
-        if [[ "$dir" != "$sp" && "$MUTATES" -eq 1 ]] \
-            && PAT="$TOKEN_START$e(/[^[:space:];&|]*[*?[][^[:space:];&|]*)?/?$TOKEN_END" \
-                MUT="$MUTATE_VERB|$MUTATE_EDIT|$MUTATE_FIND|$MUTATE_INTERP|$MUTATE_TOOL" awk '
+        if [[ "$dir" != "$sp" && "$MUTATES" -eq 1 ]]; then
+            _hit=0
+            PAT="$TOKEN_START$e(/[^[:space:];&|]*[*?[][^[:space:];&|]*)?/?$TOKEN_END" \
+                MUT="$MUTATE_VERB|$MUTATE_EDIT|$MUTATE_FIND|$MUTATE_INTERP|$MUTATE_TOOL" pawk paths-verbs '
                     { n = split($0, part, /&&|\|\||;|&/)
                       for (k = 1; k <= n; k++) if (part[k] ~ ENVIRON["PAT"] && part[k] ~ ENVIRON["MUT"]) hit = 1 }
-                    END { exit !hit }' <<<"$PCMD"; then
-            _named=1
+                    END { exit !hit }' <<<"$PCMD" || _hit=$?
+            if [[ "$_hit" -eq 0 ]]; then
+                _named=1
+            elif [[ "$_hit" -gt 1 ]]; then
+                parse_failed "paths-verbs $_hit"
+            fi
         fi
         [[ "$dir" == */* ]] || break
         dir="${dir%/*}"
@@ -1956,14 +1994,18 @@ dir_name() {
 protected_globs() {
     {
         if [[ -n "$DEGRADED" ]]; then
-            [[ -n "$RAW_EXTRA" ]] && printf '%s\n' "$RAW_EXTRA"
+            [[ -z "$RAW_EXTRA" ]] || printf '%s\n' "$RAW_EXTRA"
         elif [[ -f "$POLICY" ]]; then
             jq -r '(.protected_files.extra // [])[] | select(type == "string")' "$POLICY" 2>/dev/null || true
         fi
-    } | awk '/^[*?[]/' | tr '[:upper:]' '[:lower:]' || true
+    } | pawk paths-globs '/^[*?[]/' | tr '[:upper:]' '[:lower:]' || printf '%s %s %s\n' "$PF" paths-globs "$?"
 }
 while IFS= read -r _pp; do
     [[ -n "$_pp" ]] || continue
+    if [[ "$_pp" == "$PF "* ]]; then
+        parse_failed "${_pp#"$PF "}"
+        continue
+    fi
     _pp="$(tr '[:upper:]' '[:lower:]' <<<"$_pp")"
     _named=0
     _entered=0
@@ -1995,6 +2037,11 @@ while IFS= read -r _pp; do
 done < <(protected_prefixes)
 if [[ "$MUTATES" -eq 1 || "$WRITE_REDIRECT" -eq 1 ]]; then
     PGLOBS="$(protected_globs)"
+    if [[ "$PGLOBS" == *"$PF "* ]]; then
+        _pf="${PGLOBS#*"$PF "}"
+        parse_failed "${_pf%%$'\n'*}"
+        PGLOBS=""
+    fi
     if [[ -n "$PGLOBS" ]]; then
         # A change may touch any argument; a redirect only its target.
         if [[ "$MUTATES" -eq 1 ]]; then
@@ -2078,13 +2125,17 @@ lprot_init() {
     [[ "$_lprot_done" -eq 0 ]] || return 0
     _lprot_done=1
     while IFS= read -r _pp; do
+        if [[ "$_pp" == "$PF "* ]]; then
+            parse_failed "${_pp#"$PF "}"
+            continue
+        fi
         [[ -n "$_pp" ]] && _lprot+=("$(ln_real "$_lroot/$_pp" || printf '%s' "$_lroot/$_pp")")
     done < <(protected_prefixes)
 }
 # One line per ln command: its operands, unquoted (options dropped). ln
 # counts as the command word, after a wrapper (sudo, env, xargs, ...) or
 # an environment assignment, or as the start of an `sh -c` / eval string.
-LN_SEGS="$(printf '%s\n' "$COMMAND" | tr ';&|()' '\n' | awk '
+LN_SEGS="$(printf '%s\n' "$COMMAND" | tr ';&|()' '\n' | pawk links-segs '
     { out = ""; on = 0; prev = ""
       for (i = 1; i <= NF; i++) {
           t = $i; gsub(/["'"'"'\\]/, "", t)
@@ -2097,7 +2148,7 @@ LN_SEGS="$(printf '%s\n' "$COMMAND" | tr ';&|()' '\n' | awk '
           if (t ~ /^-/ || t == "") continue
           out = out (out == "" ? "" : " ") t
       }
-      if (on && out != "") print out }')"
+      if (on && out != "") print out }')" || parse_failed "links-segs $?"
 if [[ -n "$LN_SEGS" ]]; then
     lprot_init
     shopt -s nocasematch
@@ -2143,13 +2194,18 @@ fi
 # heredoc bodies are data and are left out; a word with a variable,
 # substitution or glob is the business of the checks above.
 if [[ "$MUTATES" -eq 1 || "$WRITE_REDIRECT" -eq 1 ]]; then
-    _ocmd="$(printf '%s\n' "$COMMAND" | awk "$(quoted_heredoc_awk)" | awk -v mode=b "$INERT_AWK")"
+    _ocmd="$(printf '%s\n' "$COMMAND" | awk "$(quoted_heredoc_awk)" | pawk links-text -v mode=b "$INERT_AWK")" \
+        || parse_failed "links-text $?"
     _lwords="$({ grep -oE "${WRITE_TO}[^[:space:];&|]+" <<<"$_ocmd" || true; } | sed -E "s/^$WRITE_TO//")"
     if [[ "$MUTATES" -eq 1 ]]; then
         _lwords="$_lwords"$'\n'"$(tr '<>|;&()=,`' '          ' <<<"$_ocmd" | tr -s ' \t' '\n')"
     fi
     shopt -s nocasematch
     while IFS= read -r _a; do
+        if [[ "$_a" == "$PF "* ]]; then
+            parse_failed "${_a#"$PF "}"
+            continue
+        fi
         unquote "$_a"
         _a="$UQ"
         case "$_a" in
@@ -2172,7 +2228,7 @@ if [[ "$MUTATES" -eq 1 || "$WRITE_REDIRECT" -eq 1 ]]; then
                 break 2
             fi
         done
-    done < <(awk 'NF && !seen[$0]++' <<<"$_lwords")
+    done < <(pawk links-words 'NF && !seen[$0]++' <<<"$_lwords" || printf '%s %s %s\n' "$PF" links-words "$?")
     shopt -u nocasematch
 fi
 
@@ -2226,12 +2282,18 @@ grep -qE "$READ_TREE" <<<"$BCMD" && READS_TREE=1
 # Without lib/secrets.sh the command asks whatever it names.
 KCMD="$COMMAND"
 case "$COMMAND" in
-    *ssh* | *scp* | *sftp* | *curl*) KCMD="$(printf '%s\n' "$COMMAND" | awk -v mode=k "$INERT_AWK")" ;;
+    *ssh* | *scp* | *sftp* | *curl*)
+        KCMD="$(printf '%s\n' "$COMMAND" | pawk secrets-text -v mode=k "$INERT_AWK")" || parse_failed "secrets-text $?"
+        ;;
 esac
 if [[ "$SECRETS_LIB" == ok ]]; then
     SECRET_FILE=""
     shopt -s nocasematch
     while IFS= read -r _t; do
+        if [[ "$_t" == "$PF "* ]]; then
+            parse_failed "${_t#"$PF "}"
+            continue
+        fi
         if gates_forbidden_path "$_t"; then
             # A read-only command that names a sensitive directory
             # (`ls ~/.ssh`, `cat ~/.aws/config`) runs: only the directory
@@ -2246,8 +2308,9 @@ if [[ "$SECRETS_LIB" == ok ]]; then
             SECRET_FILE="$_t"
             break
         fi
-    done < <(printf '%s\n' "$KCMD" | tr '<>|;&()=,' '         ' | awk '
-        { for (i = 1; i <= NF; i++) { t = $i; gsub(/["'"'"'`]/, "", t); if (t != "" && !seen[t]++) print t } }')
+    done < <(printf '%s\n' "$KCMD" | tr '<>|;&()=,' '         ' | pawk secrets-words '
+        { for (i = 1; i <= NF; i++) { t = $i; gsub(/["'"'"'`]/, "", t); if (t != "" && !seen[t]++) print t } }' \
+        || printf '%s %s %s\n' "$PF" secrets-words "$?")
     shopt -u nocasematch
     if [[ -n "$SECRET_FILE" ]]; then
         defer_ask "this command names the secret file $SECRET_FILE (${GATES_FORBIDDEN_WHAT:-a forbidden name}); confirm it does not expose a credential"
@@ -2257,14 +2320,23 @@ else
     # large command (#233).
     shopt -s nocasematch
     while IFS= read -r _t; do
+        if [[ "$_t" == "$PF "* ]]; then
+            parse_failed "${_t#"$PF "}"
+            continue
+        fi
         if gates_core_secret "$_t"; then
             defer_ask "this command names the secret file $_t; confirm it does not expose a credential"
             break
         fi
-    done < <(printf '%s\n' "$COMMAND" | tr '<>|;&()=,' '         ' | awk '
-        { for (i = 1; i <= NF; i++) { t = $i; gsub(/["'"'"'`]/, "", t); if (t != "" && !seen[t]++) print t } }')
+    done < <(printf '%s\n' "$COMMAND" | tr '<>|;&()=,' '         ' | pawk secrets-core '
+        { for (i = 1; i <= NF; i++) { t = $i; gsub(/["'"'"'`]/, "", t); if (t != "" && !seen[t]++) print t } }' \
+        || printf '%s %s %s\n' "$PF" secrets-core "$?")
     shopt -u nocasematch
     defer_ask "lib/secrets.sh cannot load, so this command cannot be checked for secret files; run /speckit.gates.doctor"
+fi
+
+if [[ -n "$PARSE_FAIL" ]]; then
+    ASK="validate-bash could not parse this command for its ${PARSE_FAIL% *} check (exit ${PARSE_FAIL##* }), so that check did not run; confirm it${ASK:+; also: $ASK}"
 fi
 
 # Project-owned rules (#71) run once every shipped rule allowed, so they

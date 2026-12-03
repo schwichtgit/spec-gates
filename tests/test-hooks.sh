@@ -3201,6 +3201,40 @@ printf 'gates_forbidden_path() {\n' >"$KS/.specify/gates/lib/secrets.sh"
 check "without lib/secrets.sh an identity option still asks, naming the key" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$KS' '$HOOKS/validate-bash.sh') && grep -qF 'names the secret file k.pem' <<<\"\$out\"" _ "$(jq -nc --arg d "$KS" '{cwd:$d,tool_input:{command:"ssh -i k.pem example.com ls"}}')"
 
 echo ""
+echo "=== validate-bash: a parse step that fails asks ==="
+# Each parse step whose output a check reads asks when it fails, naming
+# the step, instead of letting the check see nothing.
+# GATES_TEST_PARSE_FAIL, read only under GATES_TEST=1, makes the step
+# fail.
+# shellcheck disable=SC2329  # run through check
+pf_asks() { # <step> <project> <command>
+    local out
+    out="$(jq -nc --arg c "$3" --arg d "$2" '{cwd:$d,tool_input:{command:$c}}' \
+        | GATES_TEST=1 GATES_TEST_PARSE_FAIL="$1" CLAUDE_PROJECT_DIR="$2" "$HOOKS/validate-bash.sh" 2>/dev/null)" || return 1
+    grep -qF '"permissionDecision":"ask"' <<<"$out" && grep -qF "parse this command for its $1 check" <<<"$out"
+}
+while IFS='|' read -r st c; do
+    check "a failed $st parse asks, naming it: $c" 0 pf_asks "$st" "$VB" "$c"
+done <<'EOF'
+rm-text|rm -rf build
+rm-targets|rm -rf build
+git-text|git push origin feat/x
+git-scan|git status
+paths-text|ls
+paths-prefixes|ls
+paths-globs|rm -f x
+paths-expand|ls
+paths-verbs|rm -f .specify/x
+links-segs|ln -s a b
+links-text|echo x > out.txt
+links-words|echo x > out.txt
+secrets-text|ssh -i k.pem example.com ls
+secrets-words|cat README.md
+EOF
+check "a failed secrets-core parse asks, naming it (no lib/secrets.sh)" 0 pf_asks secrets-core "$KS" 'cat README.md'
+check "GATES_TEST_PARSE_FAIL without GATES_TEST=1 changes nothing" 0 bash -c "out=\$(printf '%s' \"\$1\" | GATES_TEST_PARSE_FAIL=rm-targets CLAUDE_PROJECT_DIR='$VB' '$HOOKS/validate-bash.sh') && [[ -z \"\$out\" ]]" _ "$(vb_payload 'rm -rf build')"
+
+echo ""
 echo "=== rm guard: a relative target resolves against cd and the cwd ==="
 # `cd /var && rm -rf data` deletes what `rm -rf /var/data` deletes. A
 # relative rm target is resolved from the input cwd through each cd before
