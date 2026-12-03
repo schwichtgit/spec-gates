@@ -100,8 +100,8 @@ mise resolves, the npm tools on mise's node.
 
 **Independent Test**: quickstart section 3.
 
-- [ ] T007 [US2] In `gates_pin_mismatches` (`extension/runtime/lib/attest.sh`): when a mise config the pin reader knows exists at the root, find the tools whose first pin source is a mise config or mise.lock; their drift reads `(install the pinned version: mise install)`; every other drift keeps its 0.7.0 text (FR-009)
-- [ ] T008 [US2] Tests in `tests/test-attest.sh` (section 10d): the mise pin matching the resolved version passes parity; a drift fails naming both versions and `mise install`; a `.tool-versions` drift keeps the install-shellcheck.sh text; mutation-check each
+- [x] T007 [US2] In `gates_pin_mismatches` (`extension/runtime/lib/attest.sh`): when a mise config the pin reader knows exists at the root, find the tools whose first pin source is a mise config or mise.lock; their drift reads `(install the pinned version: mise install)`; every other drift keeps its 0.7.0 text (FR-009)
+- [x] T008 [US2] Tests in `tests/test-attest.sh` (section 10d): the mise pin matching the resolved version passes parity; a drift fails naming both versions and `mise install`; a `.tool-versions` drift keeps the install-shellcheck.sh text; mutation-check each
 
   ```accept
   # verifies: FR-008, FR-009

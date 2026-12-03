@@ -372,9 +372,10 @@ gates_pin_problems() { # <pkgname> <root>
 # With <root>, a node linter whose entry in node_modules/.package-lock.json
 # (what npm last installed) differs from package-lock.json's names that
 # cause (#299): the install came from another lockfile, typically before a
-# branch switch.
+# branch switch. A tool whose pin comes from a mise config or its mise.lock
+# names `mise install` as the fix (feature 009, #374).
 gates_pin_mismatches() { # <gates-json-array> [root]
-    local root="${2:-}" stale=" " pkg hv lv
+    local root="${2:-}" stale=" " misepins=" " pkg hv lv src
     if [[ -n "$root" && -f "$root/package-lock.json" && -f "$root/node_modules/.package-lock.json" ]]; then
         for pkg in $_GATES_NODE_LINTERS; do
             lv="$(jq -r --arg p "node_modules/$pkg" '.packages[$p].version // empty' \
@@ -385,11 +386,24 @@ gates_pin_mismatches() { # <gates-json-array> [root]
             [[ "$hv" == "$lv" ]] || stale="$stale$pkg "
         done
     fi
-    printf '%s' "${1:-[]}" | jq -r --arg stale "$stale" '
+    for src in $_GATES_MISE_CONFIGS; do
+        [[ -n "$root" && -f "$root/$src" ]] || continue
+        for pkg in prettier markdownlint-cli2 shellcheck; do
+            src="$(awk -F '\t' '$1 != "error" { print $1; exit }' <<<"$(_gates_pin_sources "$pkg" "$root")")"
+            case "$src" in
+                *mise.toml | *mise.lock | *mise/config.toml) misepins="$misepins$pkg " ;;
+            esac
+        done
+        break
+    done
+    printf '%s' "${1:-[]}" | jq -r --arg stale "$stale" --arg mise "$misepins" '
         [ .[]
           | select(.pinned != null and .version != null and .version != .pinned)
           | "\(.name): resolved \(.version), pinned \(.pinned) "
-            + (if .name == "shellcheck" then "(install the pinned version: bash .specify/gates/install-shellcheck.sh)"
+            + (if (if .name == "markdownlint" then "markdownlint-cli2" else .name end) as $pkg
+                  | $mise | contains(" " + $pkg + " ")
+               then "(install the pinned version: mise install)"
+               elif .name == "shellcheck" then "(install the pinned version: bash .specify/gates/install-shellcheck.sh)"
                elif (((.bin // "") | split("/") | last) as $pkg | $stale | contains(" " + $pkg + " "))
                then "(node_modules was installed from another lockfile; run npm ci)"
                else "(run npm ci)" end) ]
