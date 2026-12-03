@@ -133,10 +133,10 @@ run, never changing its exit code.
 
 **Independent Test**: quickstart section 4.
 
-- [ ] T009 [US3] In `extension/runtime/doctor.sh` "Recommended (optional)": with a root mise config, the four lines of contracts/resolution.md (mise absent; pending installs from `gates_mise_pending`; a failed dry run; [ok]); none counts as missing (FR-010, FR-011)
-- [ ] T010 [US3] `_gates_install_step` (`extension/runtime/lib/formatter-dispatch.sh`): `mise install` when no package.json lists the tool and the root mise config declares it in `[tools]` (FR-012)
-- [ ] T011 [US3] The node and linter pin note in `doctor.sh` no longer says the hooks use the shell's PATH: they resolve as doctor does; the fix names `mise install` for a mise project
-- [ ] T012 [US3] Tests in `tests/test-doctor.sh`: no config, no mise line and no mise call; config without mise, the [rec] and an unchanged exit code; the `mise install` install step; pending installs named, asked from the root, exit code unchanged; nothing pending, [ok]; a failed dry run, its message and no [ok]; update the pin note assertion; mutation-check each
+- [x] T009 [US3] In `extension/runtime/doctor.sh` "Recommended (optional)": with a root mise config, the four lines of contracts/resolution.md (mise absent; pending installs from `gates_mise_pending`; a failed dry run; [ok]); none counts as missing (FR-010, FR-011)
+- [x] T010 [US3] `_gates_install_step` (`extension/runtime/lib/formatter-dispatch.sh`): `mise install` when no package.json lists the tool and the root mise config declares it in `[tools]` (FR-012)
+- [x] T011 [US3] The node and linter pin note in `doctor.sh` no longer says the hooks use the shell's PATH: they resolve as doctor does; the fix names `mise install` for a mise project
+- [x] T012 [US3] Tests in `tests/test-doctor.sh`: no config, no mise line and no mise call; config without mise, the [rec] and an unchanged exit code; the `mise install` install step; pending installs named, asked from the root, exit code unchanged; nothing pending, [ok]; a failed dry run, its message and no [ok]; update the pin note assertion; mutation-check each
 
   ```accept
   # verifies: FR-010, FR-011

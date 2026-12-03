@@ -426,9 +426,22 @@ _gates_install_step() { # <binname> <root>
         else
             printf 'npm ci\n'
         fi
+    elif _gates_mise_declares "$binname" "$root"; then
+        printf 'mise install\n'
     elif [[ "$binname" == shellcheck && -f "$root/.specify/gates/install-shellcheck.sh" ]]; then
         printf 'bash .specify/gates/install-shellcheck.sh\n'
     fi
+}
+
+# Does the root's mise config declare <binname> in its [tools]? A plain
+# text test, enough to name the install step (FR-012): a key that ends in
+# the tool's name, quoted or not ("npm:prettier", aqua:koalaman/shellcheck).
+_gates_mise_declares() { # <binname> <root>
+    local cfg
+    declare -f gates_mise_config >/dev/null 2>&1 || return 1
+    cfg="$(gates_mise_config "$2")"
+    [[ -n "$cfg" ]] || return 1
+    grep -qE "^[[:space:]]*[\"']?([^\"'=[:space:]]*[:/])?$1[\"']?[[:space:]]*=" "$2/$cfg" 2>/dev/null
 }
 
 # Does a missing tool fail this check? In a command of a gate run on
