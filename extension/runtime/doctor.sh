@@ -130,7 +130,8 @@ base_tool_checks() {
     fi
 }
 
-# Resolve a tool binary the way the gate does (node_modules/.bin -> PATH).
+# Resolve a tool binary the way the gate does (node_modules/.bin -> mise ->
+# PATH; feature 009).
 tool_bin() { # <binname>
     if declare -f _gates_tool_bin >/dev/null 2>&1; then
         _gates_tool_bin "$1" "$PROJECT_ROOT"
@@ -139,8 +140,9 @@ tool_bin() { # <binname>
     fi
 }
 
-# The git hooks resolve their tools from the PATH of the shell that
-# commits, as this run does. A tool that resolves to another version than
+# The git hooks resolve their tools as this run does: through mise when the
+# project root has a mise config and mise is installed, else from the PATH
+# of the shell that commits. A tool that resolves to another version than
 # the project pins (package-lock.json, mise, .tool-versions) fails the
 # parity gate at the next commit, or, for node, runs the linters on
 # another runtime than CI: say so here. Only an exact pin is compared.
@@ -152,7 +154,7 @@ pin_note() { # <binname> <consequence>
     [[ "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 0
     ver="$(gates_tool_version "$1" "$PROJECT_ROOT" "$(tool_bin "$1")")"
     [[ -n "$ver" && "$ver" != "$pin" ]] || return 0
-    echo "${REC}$1 resolves to $ver here, but the project pins $pin — the git hooks use this shell's PATH, so $2. Install the pinned version, or commit from a shell that has the pinned toolchain active (with mise: mise exec -- git commit)"
+    echo "${REC}$1 resolves to $ver here, but the project pins $pin — the git hooks resolve it the same way, so $2. Install the pinned version (with a mise.toml: install mise, then mise install), or commit from a shell that has the pinned toolchain active"
 }
 
 # Is a policy linter enabled? (declares include globs)
@@ -1072,9 +1074,40 @@ fi
 
 echo ""
 echo "Recommended (optional):"
-have node && echo "${OK}node (to install pinned linters via npm ci)" \
-    || echo "${REC}node — install pinned prettier/markdownlint-cli2 for reproducible gates"
-have node && pin_note node "a commit runs the node linters on another node than CI"
+# The node the npm linters run on: mise's when the root config resolves
+# one (feature 009), else PATH's.
+if [[ -n "$(tool_bin node)" ]]; then
+    echo "${OK}node (to install pinned linters via npm ci)"
+    pin_note node "a commit runs the node linters on another node than CI"
+else
+    echo "${REC}node — install pinned prettier/markdownlint-cli2 for reproducible gates"
+fi
+# Tool manager (feature 009): with a mise config at the root, the gates
+# resolve prettier, markdownlint-cli2, shellcheck and node through mise
+# (#374). Without mise they fall back to node_modules/.bin and PATH. With
+# it, a tool the config requests but mise has not installed is installed
+# by the first gate that runs it, on the gate's time (#377). Each is a
+# [rec]: neither changes a verdict.
+MISE_CFG=""
+declare -f gates_mise_config >/dev/null 2>&1 && MISE_CFG="$(gates_mise_config "$PROJECT_ROOT")"
+if [[ -n "$MISE_CFG" ]] && ! have mise; then
+    echo "${REC}$MISE_CFG declares the project's toolchain, but mise is not installed: the gates resolve prettier, markdownlint-cli2, shellcheck and node from node_modules/.bin and PATH instead — install mise (https://mise.jdx.dev), then run mise install"
+elif [[ -n "$MISE_CFG" ]]; then
+    MISE_PEND="" MISE_ERR=""
+    while IFS="$(printf '\t')" read -r mkind mval; do
+        case "$mkind" in
+            pending) MISE_PEND="${MISE_PEND:+$MISE_PEND, }$mval" ;;
+            error) MISE_ERR="$mval" ;;
+        esac
+    done <<<"$(gates_mise_pending "$PROJECT_ROOT")"
+    if [[ -n "$MISE_PEND" ]]; then
+        echo "${REC}mise has pending installs ($MISE_PEND): the first gate that runs one installs it on the spot, and the time counts against the gate or accept block — run mise install"
+    elif [[ -n "$MISE_ERR" ]]; then
+        echo "${REC}mise could not check for pending installs: $MISE_ERR — the gates resolve a tool mise cannot answer for from node_modules/.bin and PATH"
+    else
+        echo "${OK}mise ($MISE_CFG resolves the gates' tools; nothing pending to install)"
+    fi
+fi
 have shfmt && echo "${OK}shfmt (shell auto-format in post-edit)" \
     || echo "${REC}shfmt — enables shell auto-formatting"
 have task && echo "${OK}task (only needed for orchestrator: task)" \

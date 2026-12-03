@@ -19,6 +19,8 @@
 #                         pair ("- [x] <task-id> <feature> task"), each
 #                         followed by an accept block holding <block-cmd>
 #   fx_registry <dir> <v> rewrite the registry entry's version
+#   fx_fake_mise <dir>    a fake mise at <dir>/bin (feature 009); prints
+#                         <dir>/bin for PATH (see below)
 #   fx_cleanup <dir>      remove a fixture
 
 FX_REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -107,4 +109,38 @@ fi
 exit \$rc
 HOOK
     chmod +x "$1/$2"
+}
+
+# fx_fake_mise <dir>
+#   write a fake mise (feature 009) at <dir>/bin/mise and print <dir>/bin,
+#   for the front of PATH; no real mise is needed. It logs each call as
+#   "<cwd> <args>" to <dir>/calls. `mise which <bin>` prints
+#   <dir>/tools/<bin> when that file exists and fails like mise otherwise.
+#   `mise install --dry-run` prints, on stderr, one "would install" line
+#   per line of <dir>/pending (tool@version); when <dir>/fail exists it
+#   prints that file instead and exits 1.
+fx_fake_mise() {
+    mkdir -p "$1/bin" "$1/tools" || return 1
+    cat >"$1/bin/mise" <<MISE
+#!/bin/sh
+printf '%s %s\n' "\$(pwd -P)" "\$*" >>"$1/calls"
+case "\$1" in
+    which)
+        [ -f "$1/tools/\$2" ] && { printf '%s\n' "$1/tools/\$2"; exit 0; }
+        echo "mise ERROR \$2 is not a mise bin" >&2
+        exit 1
+        ;;
+    install)
+        [ -f "$1/fail" ] && { cat "$1/fail" >&2; exit 1; }
+        [ -f "$1/pending" ] || exit 0
+        while IFS= read -r t; do
+            [ -n "\$t" ] && echo "mise \$t      would install" >&2
+        done <"$1/pending"
+        exit 0
+        ;;
+esac
+exit 0
+MISE
+    chmod +x "$1/bin/mise"
+    printf '%s\n' "$1/bin"
 }
