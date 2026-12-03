@@ -411,12 +411,17 @@ gates_spec_wt_branches() { # <admin-dir> <name> <keep>
 #         a root are found by ctime against a marker instead of hashing,
 #         which would cost a full read of node_modules per block (see
 #         gates_spec_ignored_writes). The names under the roots go to
-#         <state-file>.ent (gates_spec_ignored_list).
+#         <state-file>.ent (gates_spec_ignored_list): taken over from
+#         <prev-state> for every root that nothing under has changed
+#         since <prev-state>'s listing, and <ref> becomes the new
+#         listing's reference marker (see gates_spec_ignored_list).
 # Returns nonzero when git cannot produce the snapshot.
-gates_spec_snapshot() { # <root> <state-file>
+gates_spec_snapshot() { # <root> <state-file> [<prev-state> <ref>]
     local root="$1" state="$2" scratch="$2.tmp" list="$2.list"
+    local prev="${3:-}" ref="${4:-}"
     local entry xy path orig n=0 i hdir kv key val head sym
     local xys=() paths=() origs=() hashes=() fidx=()
+    rm -f "$state.chg" "$state.ref" "$state.lroots"
     git -C "$root" status --porcelain=v1 -z --untracked-files=all \
         >"$scratch" 2>/dev/null || return 1
     : >"$list"
@@ -551,17 +556,31 @@ gates_spec_snapshot() { # <root> <state-file>
     } >"$list.out" || return 1
     sort -u "$list.out" >"$state" || return 1
     rm -f "$scratch" "$list" "$list.out"
-    gates_spec_ignored_list "$root" "$state"
+    gates_spec_ignored_list "$root" "$state" "$gdir" "$prev" "$ref"
 }
 
 # The ignored roots of <state> that exist, NUL-separated, for xargs -0.
+# A root inside another one is left out: git lists an untracked directory
+# that holds only ignored entries next to the ignored directory in it, and
+# walking both would list every name under the inner one twice.
 gates_spec_ignored_roots() { # <root> <state>
-    local root="$1" kind val path
-    while IFS=$'\t' read -r kind val path; do
-        [[ "$kind" == ign ]] || continue
+    local root="$1" path
+    while IFS= read -r path; do
         [[ -e "$root/$path" || -L "$root/$path" ]] || continue
         printf './%s\0' "$path"
-    done <"$2"
+    done < <(awk '
+        /^ign\t/ { p = $0; sub(/^ign\t[^\t]*\t/, "", p); n++; r[n] = p; isroot[p] = 1 }
+        END {
+            for (i = 1; i <= n; i++) {
+                q = r[i]
+                inner = 0
+                while (!inner && match(q, /\/[^\/]*$/)) {
+                    q = substr(q, 1, RSTART - 1)
+                    if (q in isroot) inner = 1
+                }
+                if (!inner) print r[i]
+            }
+        }' "$2")
 }
 
 # Every name under the ignored roots of <state>, sorted, one per line in
@@ -572,23 +591,148 @@ gates_spec_ignored_roots() { # <root> <state>
 # of the same name: the directory's own ctime only says that some entry
 # came or went (gates_spec_ignored_writes). A .git is listed and not
 # descended into; its parent is a nested repository.
-gates_spec_ignored_list() { # <root> <state>
-    local root="$1" state="$2"
+#
+# Listing node_modules costs more than the rest of the snapshot together,
+# and every accept block takes one (#395), so a root's names are taken over
+# from <prev-state>'s listing when nothing under the root can have changed
+# since. Each listing has a reference marker, created before the listing is
+# taken, its path in <state>.ref: <ref> when given (the block's marker,
+# which predates the after-snapshot), else a new one. Creating, deleting or
+# renaming an entry moves the ctime of the directory that holds it, and
+# unprivileged code cannot set a ctime back, so a root under which nothing
+# has a ctime newer than <prev-state>'s marker still has <prev-state>'s
+# names. One walk finds what is newer (and, as gates_spec_ignored_writes
+# needs, every .git it does not descend into); it visits every directory,
+# since a root's own ctime moves only for its direct entries. The walk goes
+# to <state>.chg, which gates_spec_ignored_writes takes instead of walking
+# again. A root with a hit, or one <prev-state> did not list, is listed
+# anew; when the walk fails, or a root's name holds a newline, every root
+# is.
+gates_spec_ignored_list() { # <root> <state> <git-dir> [<prev-state> <ref>]
+    local root="$1" state="$2" gdir="$3" prev="${4:-}" ref="${5:-}" pref="" path flag
     gates_spec_ignored_roots "$root" "$state" >"$state.roots" || return 1
-    : >"$state.ent" || return 1
-    if [[ -s "$state.roots" ]]; then
-        # shellcheck disable=SC2016  # expanded by the inner sh
-        # find prints a directory twice; the pair becomes one "name/" line.
-        (cd "$root" && xargs -0 sh -c \
-            'find "$@" -print0 -type d -print0 -name .git -prune' sh \
-            <"$state.roots" 2>/dev/null || true) |
-            LC_ALL=C tr '\n\0' '?\n' | LC_ALL=C sort |
-            awk 'NR > 1 && $0 == prev { dir = 1; next }
-                NR > 1 { print prev (dir ? "/" : "") }
-                { prev = $0; dir = 0 }
-                END { if (NR > 0) print prev (dir ? "/" : "") }' >"$state.ent" || return 1
+    if [[ -n "$prev" && -f "$prev.ent" && -f "$prev.lroots" ]]; then
+        pref="$(gates_spec_snap_ref "$prev")" || pref=""
     fi
-    rm -f "$state.roots"
+    if [[ -z "$ref" ]]; then
+        gates_spec_new_mark "$gdir" "$state"
+        ref="$SPEC_MARK"
+    fi
+    printf '%s\n' "$ref" >"$state.ref" || return 1
+    # The roots in the listing's form: one per line, a newline as "?".
+    LC_ALL=C tr '\n\0' '?\n' <"$state.roots" >"$state.lroots" || return 1
+    : >"$state.ent" || return 1
+    if [[ ! -s "$state.roots" ]]; then
+        rm -f "$state.roots"
+        return 0
+    fi
+    [[ "$(tr -d '\0' <"$state.roots" | wc -l)" -eq 0 ]] || pref=""
+    if [[ -n "$pref" ]]; then
+        # shellcheck disable=SC2016  # expanded by the inner sh
+        (cd "$root" && xargs -0 sh -c \
+            'find "$@" \( -name .git -prune -print0 \) -o \( -cnewer "$0" -print0 \)' "$pref" \
+            <"$state.roots") >"$state.chg" 2>/dev/null || pref=""
+    fi
+    if [[ -z "$pref" ]]; then
+        rm -f "$state.chg"
+        gates_spec_ignored_names "$root" "$state.roots" >"$state.ent" || return 1
+        rm -f "$state.roots"
+        return 0
+    fi
+    # One flag per root, in order: "k" keeps <prev-state>'s names, "l"
+    # lists the root anew.
+    LC_ALL=C tr '\n\0' '?\n' <"$state.chg" | awk '
+        FILENAME == ARGV[1] { old[$0] = 1; next }
+        FILENAME == ARGV[2] { n++; r[n] = $0; isroot[$0] = 1; next }
+        $0 ~ /\/\.git$/ { next }
+        {
+            p = $0
+            while (!(p in isroot)) {
+                if (!match(p, /\/[^\/]*$/)) next
+                p = substr(p, 1, RSTART - 1)
+            }
+            hit[p] = 1
+        }
+        END { for (i = 1; i <= n; i++) print (((r[i] in old) && !(r[i] in hit)) ? "k" : "l") }
+    ' "$prev.lroots" "$state.lroots" - >"$state.flags" || return 1
+    : >"$state.relist"
+    while IFS= read -r -d '' path && IFS= read -r flag <&3; do
+        [[ "$flag" == k ]] || printf '%s\0' "$path" >>"$state.relist"
+    done <"$state.roots" 3<"$state.flags"
+    if [[ ! -s "$state.relist" ]] && cmp -s "$prev.lroots" "$state.lroots"; then
+        cp "$prev.ent" "$state.ent" || return 1
+    else
+        awk '
+            FILENAME == ARGV[1] { f[FNR] = $0; next }
+            FILENAME == ARGV[2] { if (f[FNR] == "k") keep[$0] = 1; next }
+            {
+                p = $0
+                sub(/\/$/, "", p)
+                while (!(p in keep)) {
+                    if (!match(p, /\/[^\/]*$/)) next
+                    p = substr(p, 1, RSTART - 1)
+                }
+                print
+            }' "$state.flags" "$state.lroots" "$prev.ent" >"$state.part" || return 1
+        if [[ -s "$state.relist" ]]; then
+            gates_spec_ignored_names "$root" "$state.relist" >>"$state.part" || return 1
+        fi
+        LC_ALL=C sort "$state.part" >"$state.ent" || return 1
+    fi
+    rm -f "$state.roots" "$state.flags" "$state.relist" "$state.part"
+}
+
+# The names under the roots in <roots-file> (NUL-separated, relative to
+# <root>), sorted, as gates_spec_ignored_list keeps them.
+gates_spec_ignored_names() { # <root> <roots-file>
+    # shellcheck disable=SC2016  # expanded by the inner sh
+    # find prints a directory twice; the pair becomes one "name/" line.
+    (cd "$1" && xargs -0 sh -c \
+        'find "$@" -print0 -type d -print0 -name .git -prune' sh \
+        <"$2" 2>/dev/null || true) |
+        LC_ALL=C tr '\n\0' '?\n' | LC_ALL=C sort |
+        awk 'NR > 1 && $0 == prev { dir = 1; next }
+            NR > 1 { print prev (dir ? "/" : "") }
+            { prev = $0; dir = 0 }
+            END { if (NR > 0) print prev (dir ? "/" : "") }'
+}
+
+# The reference marker of <state>'s listing, as an absolute path, when it
+# still exists (gates_spec_ignored_list).
+gates_spec_snap_ref() { # <state>
+    local m=""
+    [[ -f "$1.ref" ]] && IFS= read -r m <"$1.ref"
+    [[ -n "$m" && -f "$m" ]] || return 1
+    [[ "$m" == /* ]] || m="$PWD/$m"
+    printf '%s\n' "$m"
+}
+
+# Remove <state>'s listing marker: no later snapshot takes its names over.
+gates_spec_snap_unref() { # <state>
+    local m=""
+    [[ -f "$1.ref" ]] && IFS= read -r m <"$1.ref"
+    [[ -n "$m" ]] && rm -f "$m"
+    rm -f "$1.ref"
+}
+
+# Forget the last after-snapshot (SPEC_SNAP_PREV) and its marker.
+gates_spec_snap_drop() {
+    [[ -n "${SPEC_SNAP_PREV:-}" ]] && gates_spec_snap_unref "$SPEC_SNAP_PREV"
+    SPEC_SNAP_PREV=""
+}
+
+# A new marker (gates_spec_mark) in <git-dir>, on the repository's own
+# filesystem, so it shares the timestamp resolution of what it guards; at
+# <fallback>.mark when that fails. Its path goes to SPEC_MARK. The name is
+# unique in the run: a block's marker outlives the block as the reference
+# of its after-snapshot's listing.
+gates_spec_new_mark() { # <git-dir> <fallback>
+    SPEC_MARK_SEQ=$((${SPEC_MARK_SEQ:-0} + 1))
+    SPEC_MARK="$1/gates-spec-mark.$$.$SPEC_MARK_SEQ"
+    if [[ -z "$1" ]] || ! gates_spec_mark "$SPEC_MARK"; then
+        SPEC_MARK="$2.mark"
+        gates_spec_mark "$SPEC_MARK"
+    fi
 }
 
 # Create <marker> and wait until the clock has visibly moved past it on the
@@ -634,9 +778,23 @@ gates_spec_ignored_writes() { # <root> <state> <marker> <before>
         # descend into it): its parent is a nested repository, left out
         # with everything under it (gates_spec_nested_repo).
         # shellcheck disable=SC2016  # expanded by the inner sh
-        (cd "$root" && xargs -0 sh -c \
-            'find "$@" \( -name .git -prune -print0 \) -o \( -cnewer "$0" \( \( -type d -newer "$0" \) -o -print0 \) \)' "$marker" \
-            <"$state.roots") >"$state.found" 2>/dev/null || true
+        if [[ -f "$state.chg" ]]; then
+            # The snapshot has walked already (gates_spec_ignored_list),
+            # against an older marker: only what it found is tested here.
+            grep -z -e '/\.git$' "$state.chg" >"$state.found" 2>/dev/null || [[ $? -eq 1 ]] ||
+                : >"$state.found"
+            grep -z -v -e '/\.git$' "$state.chg" >"$state.cand" 2>/dev/null || [[ $? -eq 1 ]] ||
+                cp "$state.chg" "$state.cand"
+            if [[ -s "$state.cand" ]]; then
+                (cd "$root" && xargs -0 sh -c \
+                    'find "$@" -prune -cnewer "$0" \( \( -type d -newer "$0" \) -o -print0 \)' "$marker" \
+                    <"$state.cand") >>"$state.found" 2>/dev/null || true
+            fi
+        else
+            (cd "$root" && xargs -0 sh -c \
+                'find "$@" \( -name .git -prune -print0 \) -o \( -cnewer "$0" \( \( -type d -newer "$0" \) -o -print0 \) \)' "$marker" \
+                <"$state.roots") >"$state.found" 2>/dev/null || true
+        fi
         while IFS= read -r -d '' path; do
             path="${path#./}"
             if [[ "${path##*/}" == .git ]]; then
@@ -661,10 +819,11 @@ gates_spec_ignored_writes() { # <root> <state> <marker> <before>
     # directory in the other. Those below a nested repository of either
     # listing are left out first (the repository itself stays in: removing
     # or creating one counts), then the excluded ones, then everything
-    # below a name that is itself reported.
+    # below a name that is itself reported. Listings taken over unchanged
+    # (gates_spec_ignored_list) differ in nothing.
     if [[ ! -f "$before.ent" || ! -f "$state.ent" ]]; then
         printf 'ign\t%s\n' "(listing unavailable)"
-    else
+    elif ! cmp -s "$before.ent" "$state.ent"; then
         LC_ALL=C sort "$before.ent" "$state.ent" | LC_ALL=C uniq -u |
             sed 's|/$||' | LC_ALL=C sort -u >"$state.found"
         if [[ -s "$state.found" ]]; then
@@ -696,7 +855,7 @@ gates_spec_ignored_writes() { # <root> <state> <marker> <before>
                     }'
         fi
     fi
-    rm -f "$state.roots" "$state.found"
+    rm -f "$state.roots" "$state.found" "$state.cand" "$state.chg"
 }
 
 # One detail string from sorted "kind<TAB>name" change lines, at most ten
@@ -906,25 +1065,27 @@ gates_spec_run_block() { # <cmdfile> <timeout-s> <root> <outfile>
     SPEC_BLOCK_DETAIL=""
     : >"$outfile"
     if [[ "$(git -C "$root" rev-parse --is-inside-work-tree 2>/dev/null)" != "true" ]]; then
-        SPEC_SNAP_PREV=""
+        gates_spec_snap_drop
         SPEC_BLOCK_DETAIL="cannot check for mutations: not a git work tree"
         return 1
     fi
     if [[ -n "${SPEC_SNAP_PREV:-}" && -f "$SPEC_SNAP_PREV" ]]; then
         before="$SPEC_SNAP_PREV"
-    elif ! gates_spec_snapshot "$root" "$before"; then
-        SPEC_BLOCK_DETAIL="cannot check for mutations: git snapshot failed"
-        return 1
+    else
+        gates_spec_snap_drop
+        if ! gates_spec_snapshot "$root" "$before"; then
+            gates_spec_snap_unref "$before"
+            SPEC_BLOCK_DETAIL="cannot check for mutations: git snapshot failed"
+            return 1
+        fi
     fi
     SPEC_SNAP_PREV=""
-    # The ctime marker lives in the git dir, on the repository's own
-    # filesystem, so it shares the timestamp resolution of what it guards.
+    # The ctime marker lives in the git dir (gates_spec_new_mark). It
+    # becomes the reference of the after-snapshot's listing; the before-
+    # snapshot's marker goes once the block is judged.
     gitdir="$(git -C "$root" rev-parse --absolute-git-dir 2>/dev/null || true)"
-    mark="$gitdir/gates-spec-mark.$$"
-    if [[ -z "$gitdir" ]] || ! gates_spec_mark "$mark"; then
-        mark="$outfile.mark"
-        gates_spec_mark "$mark"
-    fi
+    gates_spec_new_mark "$gitdir" "$outfile"
+    mark="$SPEC_MARK"
     rm -f "$marker" "$leftover" "$outfile.detached"
     local rc=0 procs="$outfile.procs" lease="$outfile.lease" leased="$outfile.leased"
     # Unique per block and gate run; set only in the block's environment.
@@ -944,6 +1105,7 @@ gates_spec_run_block() { # <cmdfile> <timeout-s> <root> <outfile>
     rm -f "$lease" "$leased" "$status" "$nocpu"
     if ! mkfifo "$lease" "$leased" "$status" 2>/dev/null; then
         rm -f "$mark" "$lease" "$leased" "$status"
+        gates_spec_snap_unref "$before"
         SPEC_BLOCK_DETAIL="cannot watch the block: mkfifo failed"
         return 1
     fi
@@ -1020,6 +1182,7 @@ gates_spec_run_block() { # <cmdfile> <timeout-s> <root> <outfile>
     rm -f "$outfile.detached"
     if [[ -f "$marker" ]]; then
         rm -f "$marker" "$leftover" "$mark"
+        gates_spec_snap_unref "$before"
         local load
         load="$(gates_spec_load_avg)" || load=""
         SPEC_BLOCK_DETAIL="inconclusive: no result after ${guard}s (wall)${load:+ at load $load}${detached:+; $detached}"
@@ -1033,6 +1196,7 @@ gates_spec_run_block() { # <cmdfile> <timeout-s> <root> <outfile>
         [[ -f "$leftover" ]] && SPEC_BLOCK_DETAIL="$SPEC_BLOCK_DETAIL; left a process running (stopped)"
         SPEC_BLOCK_DETAIL="$SPEC_BLOCK_DETAIL${detached:+; $detached}"
         rm -f "$leftover" "$mark"
+        gates_spec_snap_unref "$before"
         return 2
     fi
     if [[ "$rc" -ne 0 ]]; then
@@ -1044,20 +1208,24 @@ gates_spec_run_block() { # <cmdfile> <timeout-s> <root> <outfile>
         [[ -f "$leftover" ]] && SPEC_BLOCK_DETAIL="$SPEC_BLOCK_DETAIL; left a process running (stopped)"
         SPEC_BLOCK_DETAIL="$SPEC_BLOCK_DETAIL${detached:+; $detached}"
         rm -f "$leftover" "$mark"
+        gates_spec_snap_unref "$before"
         return 1
     fi
     if [[ -f "$leftover" ]]; then
         rm -f "$leftover" "$mark"
+        gates_spec_snap_unref "$before"
         SPEC_BLOCK_DETAIL="left a process running after it exited (stopped)${detached:+; $detached}"
         return 1
     fi
     if [[ -n "$detached" ]]; then
         rm -f "$mark"
+        gates_spec_snap_unref "$before"
         SPEC_BLOCK_DETAIL="$detached"
         return 1
     fi
-    if ! gates_spec_snapshot "$root" "$after"; then
+    if ! gates_spec_snapshot "$root" "$after" "$before" "$mark"; then
         rm -f "$mark"
+        gates_spec_snap_unref "$before"
         SPEC_BLOCK_DETAIL="cannot check for mutations: git snapshot failed"
         return 1
     fi
@@ -1072,7 +1240,8 @@ gates_spec_run_block() { # <cmdfile> <timeout-s> <root> <outfile>
             { print }' "$before" "$after" "$outfile.diff"
         gates_spec_ignored_writes "$root" "$after" "$mark" "$before"
     } | sort -u >"$outfile.changes"
-    rm -f "$mark" "$outfile.diff"
+    rm -f "$outfile.diff"
+    gates_spec_snap_unref "$before"
     SPEC_SNAP_PREV="$after"
     SPEC_BLOCK_IGNORED=""
     if [[ -s "$outfile.changes" ]]; then
@@ -1215,7 +1384,7 @@ gates_spec_gate() { # <root> <accept-arg> <json 0|1>
         cover_s="$(gates_cover_timeout)"
         cover_b="${GATES_BOUNDARY:-none}"
     fi
-    SPEC_SNAP_PREV=""
+    gates_spec_snap_drop
     # A timeline or progress file inside the project is written between
     # blocks: each block then takes its own before-snapshot instead of the
     # last block's after-one, which predates that write.
@@ -1298,7 +1467,7 @@ $(gates_policy_section_list spec snapshot_exclude)"
                 # The start line comes before any of the block's work,
                 # covering included (SC-006).
                 local bname="accept $f $tid#$ord" estart
-                [[ "$tl_fresh" == "1" ]] && SPEC_SNAP_PREV=""
+                [[ "$tl_fresh" == "1" ]] && gates_spec_snap_drop
                 gates_progress_start "$bname"
                 estart="$(date +%s)"
                 # Why a block under covering ran anyway, when the script
@@ -1314,7 +1483,7 @@ $(gates_policy_section_list spec snapshot_exclude)"
                     cend="$(date +%s)"
                     # The script may write to the tree: the next block takes
                     # a fresh before-snapshot instead of the last after-one.
-                    SPEC_SNAP_PREV=""
+                    gates_spec_snap_drop
                     if [[ "$covered" == "1" ]]; then
                         # A covered block does not run and counts as neither
                         # passed nor failed (FR-004).
@@ -1457,6 +1626,7 @@ $(gates_policy_section_list spec snapshot_exclude)"
         results="$results$rj,"
     done <<<"$(gates_spec_features "$root")"
     SPEC_RESULTS_JSON="[${results%,}]"
+    gates_spec_snap_drop
     rm -rf "$tmp"
     # One line for every feature not enforced, not one each (#300): a
     # repository with many open specs would bury the gate summary.

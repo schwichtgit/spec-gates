@@ -1180,6 +1180,18 @@ tool gates and before `parity`:
    may pass. A block that needs build output writes it to
    `"$(mktemp -d)"` and reads it from there. That dependence on leftover
    state is why ignored files are part of the check at all.
+   Ignored files are not read: a walk compares each one's ctime with a
+   marker taken before the block, and the names under the ignored
+   directories are compared, so an entry the block created or deleted
+   is named itself. The names are listed in full only for a block that
+   takes its own before-snapshot (the first of a run, one after a block
+   that failed before its after-snapshot, and every block while a
+   covering script or a timeline file inside the project writes between
+   blocks); any other block lists
+   again only an ignored directory under which the walk finds a
+   newer ctime than the last listing's marker, since creating, deleting
+   or renaming an entry moves the ctime of the directory that holds it,
+   and ctime cannot be set back (#395).
    The gate sees that an ignored file changed while a block ran, not who
    changed it: a tool the session left running (an infrastructure tool
    writing its state file, a build cache) looks the same as the block's
