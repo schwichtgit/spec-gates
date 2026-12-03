@@ -8,6 +8,53 @@ never touches `.specify/gates/policy.json`. New policy keys take the
 defaults stated here until you set them. Releases before 0.3.3 are
 described in their [GitHub release notes](https://github.com/schwichtgit/spec-gates/releases).
 
+## [Unreleased]
+
+### Upgrading
+
+- A container bind mount of a key file asks again, read-only included
+  (`docker run -v ~/k.pem:/k:ro`), and a mount of `~/.ssh`, `~/.gnupg`,
+  `~/.aws` or `~/.gcloud` (or a path in one) is refused (#379). Declare
+  key and licence mounts in `compose.yaml` and run `docker compose up`
+  to keep them prompt-free.
+
+### Fixed
+
+- **`rm` of the project root or a `.git` is refused** (#388, found
+  downstream). `rm -rf .`, `rm -rf ../<project>`,
+  `cd .. && rm -rf <project>`, `rm -rf .git` and `rm -rf "$PWD"` ran. A
+  target that resolves to the project root, the session repository's top
+  level, a directory above either, or a `.git` is now refused outside
+  the temp directories; the `objects` and `refs` of a `.git` ask, and
+  other paths under it (`rm -f .git/index.lock`) still run. A target
+  that starts with `$PWD`, `$CLAUDE_PROJECT_DIR`, `$HOME` or `$TMPDIR` is
+  resolved, and so is a variable assigned from `mktemp` earlier in the
+  same command (`d=$(mktemp -d); ...; rm -rf "$d"` runs); one that
+  starts with another variable or a command substitution now asks
+  instead of passing.
+- **`find -delete` and `find -exec rm` are checked** (#389, found
+  downstream). The rm guard read only `rm` itself, so
+  `find .. -name x -exec rm -rf {} +` and `find / -delete` passed. A
+  deleting `find` (`-delete`, `-exec`, `-execdir`, `-ok`, `-okdir` with
+  `rm`) now counts as an `rm` of its start paths: refused outside the
+  project, its repository and the temp directories, and from the project
+  root or a `.git` when no test narrows it (`find . -delete`). A start
+  path it cannot resolve, and a `find` from the root narrowed only by
+  `-type` or `-maxdepth` or by tests joined with an `-o` outside
+  parentheses, ask. `find . -name '*.tmp' -delete` runs.
+- **A failed parse in validate-bash asks** (#388, found in review).
+  Where the hook parsed the command for a check through awk in a process
+  substitution or behind `|| true`, an awk error left the check with
+  nothing to read and the command ran (also in 0.7.0). Each such parse
+  step now asks when it fails, naming the step.
+- **Container mounts are judged by their host side** (#379). The
+  secret-file check read `-v <host>:<container>` as one word, whose last
+  part is the container path, so `docker run -v ~/k.pem:/k:ro img` and
+  a read-only mount of `~/.ssh` ran. The host side of
+  `-v`/`--volume` and the source of `--mount type=bind` of `docker`,
+  `podman` and `docker-compose` `run` and `create` now ask for a key file
+  and are refused for a sensitive directory.
+
 ## 0.7.0 — 2026-12-03
 
 ### Upgrading

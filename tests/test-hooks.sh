@@ -2915,6 +2915,68 @@ printf 'gates_forbidden_path() {\n' >"$KS/.specify/gates/lib/secrets.sh"
 check "without lib/secrets.sh an identity option still asks, naming the key" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$KS' '$HOOKS/validate-bash.sh') && grep -qF 'names the secret file k.pem' <<<\"\$out\"" _ "$(jq -nc --arg d "$KS" '{cwd:$d,tool_input:{command:"ssh -i k.pem example.com ls"}}')"
 
 echo ""
+echo "=== container mounts: the host side of a bind mount is judged (#379) ==="
+# A key file mounted into a container can be read there, whatever the
+# container path or :ro says: it asks. A sensitive directory, or a path
+# in one, is refused. A named volume is no host path.
+# shellcheck disable=SC2016,SC2088  # literal command text under test
+for c in 'docker run -v ~/k.pem:/k:ro alpine cat /k' 'docker run --volume=./app.key:/run/x img' \
+    'podman run -v ./keys/app.key:/run/x:Z img' 'docker run --mount type=bind,source=./app.key,target=/k img' \
+    'docker run --mount=type=bind,src=/home/u/id_rsa,dst=/k img' 'docker compose run -v ./app.key:/k svc' \
+    'docker create -v ./app.key:/k img' 'docker container run -v ./a.pem:/k img' 'docker run -itv ./a.pem:/k img' \
+    'docker-compose run -v ./.env:/app/.env svc'; do
+    askcheck "a key file mounted into a container asks: $c" "$(vb_payload "$c")" validate-bash.sh CLAUDE_PROJECT_DIR="$VB"
+done
+# shellcheck disable=SC2016,SC2088  # literal command text under test
+for c in 'docker run -v ~/.ssh:/root/.ssh:ro img' 'docker run -v ~/.aws:/root/.aws img' \
+    'docker run --mount type=bind,source=$HOME/.gnupg,target=/g,readonly img' 'podman run -v ~/.ssh/config:/c:ro img' \
+    'docker run -v /home/u/.gcloud/x.json:/x img' 'sudo docker run -v /root/.ssh/:/k img'; do
+    check "a sensitive directory mounted into a container refused: $c" 2 bash -c "printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$VB' '$HOOKS/validate-bash.sh'" _ "$(vb_payload "$c")"
+done
+check "the refusal names the host path" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$VB' '$HOOKS/validate-bash.sh' 2>&1); grep -qF 'Container mount of a sensitive directory: ~/.ssh (in ~/.ssh:/root/.ssh:ro)' <<<\"\$out\"" _ "$(vb_payload 'docker run -v ~/.ssh:/root/.ssh:ro img')"
+check "without lib/secrets.sh a sensitive directory mount is still refused" 2 bash -c "printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$KS' '$HOOKS/validate-bash.sh'" _ "$(jq -nc --arg d "$KS" '{cwd:$d,tool_input:{command:"docker run -v ~/.ssh:/root/.ssh img"}}')"
+for c in 'docker run -v data:/var/lib/data img' 'docker run -v ./src:/app img' \
+    'docker run --mount type=volume,source=keys,target=/k img' 'docker compose up -d' 'docker run --rm img' \
+    'docker run -v ./certs:/certs:ro img' 'docker ps -a' 'docker run -e A=1 -p 80:80 img'; do
+    vb_allows "a mount of no key file or a named volume runs: $c" "$c"
+done
+
+echo ""
+echo "=== validate-bash: a parse step that fails asks ==="
+# Each parse step whose output a check reads asks when it fails, naming
+# the step, instead of letting the check see nothing.
+# GATES_TEST_PARSE_FAIL, read only under GATES_TEST=1, makes the step
+# fail.
+# shellcheck disable=SC2329  # run through check
+pf_asks() { # <step> <project> <command>
+    local out
+    out="$(jq -nc --arg c "$3" --arg d "$2" '{cwd:$d,tool_input:{command:$c}}' \
+        | GATES_TEST=1 GATES_TEST_PARSE_FAIL="$1" CLAUDE_PROJECT_DIR="$2" "$HOOKS/validate-bash.sh" 2>/dev/null)" || return 1
+    grep -qF '"permissionDecision":"ask"' <<<"$out" && grep -qF "parse this command for its $1 check" <<<"$out"
+}
+while IFS='|' read -r st c; do
+    check "a failed $st parse asks, naming it: $c" 0 pf_asks "$st" "$VB" "$c"
+done <<'EOF'
+rm-text|rm -rf build
+rm-targets|rm -rf build
+git-text|git push origin feat/x
+git-scan|git status
+paths-text|ls
+paths-prefixes|ls
+paths-globs|rm -f x
+paths-expand|ls
+paths-verbs|rm -f .specify/x
+links-segs|ln -s a b
+links-text|echo x > out.txt
+links-words|echo x > out.txt
+secrets-text|ssh -i k.pem example.com ls
+secrets-words|cat README.md
+mounts|docker run -v ./src:/app img
+EOF
+check "a failed secrets-core parse asks, naming it (no lib/secrets.sh)" 0 pf_asks secrets-core "$KS" 'cat README.md'
+check "GATES_TEST_PARSE_FAIL without GATES_TEST=1 changes nothing" 0 bash -c "out=\$(printf '%s' \"\$1\" | GATES_TEST_PARSE_FAIL=rm-targets CLAUDE_PROJECT_DIR='$VB' '$HOOKS/validate-bash.sh') && [[ -z \"\$out\" ]]" _ "$(vb_payload 'rm -rf build')"
+
+echo ""
 echo "=== rm guard: a relative target resolves against cd and the cwd ==="
 # `cd /var && rm -rf data` deletes what `rm -rf /var/data` deletes. A
 # relative rm target is resolved from the input cwd through each cd before
@@ -2964,6 +3026,120 @@ for c in 'rm -rf build' 'rm -rf ../../../../../../../../../../../../var/data'; d
     rp_payload "$c" "$REPO_ROOT/tests" >"$WORKDIR/rp-wt.json"
     if [[ "$c" == *var/data ]]; then want=2; else want=0; fi
     check "a relative rm from another repository's work tree (exit $want): $c" "$want" bash -c "CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh' <'$WORKDIR/rp-wt.json'"
+done
+
+echo ""
+echo "=== rm guard: the project root, the repository top level and .git (#388) ==="
+# A target that resolves to the project root, the repository's top
+# level, a directory above either or a .git deletes the project or its
+# history: refused. Under a .git the objects and refs ask; the rest (a
+# stale lock) runs. Temp directories stay exempt. A leading $PWD,
+# $CLAUDE_PROJECT_DIR, $HOME or $TMPDIR resolves; another variable or a
+# command substitution asks.
+# shellcheck disable=SC2016  # literal command text under test
+for c in 'rm -rf .' 'rm -rf ./' 'rm -rf ../proj' 'cd .. && rm -rf proj' 'rm -rf .git' 'rm -rf .git/' \
+    'cd src && rm -rf ..' 'rm -rf vendor/lib/.git' 'cd /tmp/x; rm -rf .git' 'cd src && rm -rf ../.git' \
+    'rm -rf "$PWD"' 'cd src && rm -rf "$PWD/.."' 'rm -rf "$CLAUDE_PROJECT_DIR"' 'rm -rf "${CLAUDE_PROJECT_DIR}/.git"' \
+    'cd /tmp/x && rm -rf "$CLAUDE_PROJECT_DIR/"'; do
+    rp_check "rm of the project root or a .git refused: $c" 2 "$c"
+done
+for c in 'rm -rf ..' 'rm -rf ../.git'; do
+    rp_check "rm of the project root or a .git from a subdirectory refused: $c" 2 "$c" "$RP/proj/src"
+done
+# shellcheck disable=SC2016  # literal command text under test
+for c in 'rm -rf "$D"' 'rm -rf $1' 'rm -rf "${OUT}/build"' 'rm -rf "$(mktemp -d)"' 'cd src && rm -rf "$X"' \
+    'rm -rf `cat list`' 'rm -rf build `pwd`/x' 'cd `mktemp -d` && rm -rf build'; do
+    askcheck "rm of a target that starts with an unknown variable asks: $c" "$(rp_payload "$c")" validate-bash.sh CLAUDE_PROJECT_DIR="$RP/proj"
+done
+# A variable assigned from mktemp earlier in the command is a temp path
+# until it is assigned again; mktemp given a directory is not trusted.
+# shellcheck disable=SC2016  # literal command text under test
+for c in 'd=$(mktemp -d); touch "$d/x"; rm -rf "$d"' 'tmp=$(mktemp -d -t x.XXXX) && rm -rf "$tmp/sub"' \
+    'd="$(mktemp -d)"; rm -rf "${d}"' 'd=`mktemp -d`; rm -rf "$d"' 'local d=$(mktemp -d); rm -rf "$d"' \
+    'export d=$(mktemp -d); rm -rf "$d"' 'f=$(mktemp); rm -f "$f"' 'd=$(mktemp -d); cd "$d" && rm -rf build'; do
+    rp_check "rm of a mktemp variable allowed: $c" 0 "$c"
+done
+# shellcheck disable=SC2016  # literal command text under test
+for c in 'd=$(mktemp -d); d=/srv; rm -rf "$d"' 'd=$(mktemp -d); d="$d/x"; rm -rf "$d"' 'rm -rf "$d"; d=$(mktemp -d)' \
+    'd=$(mktemp -d /srv/x.XXXX); rm -rf "$d"' 'd=$(mktemp -d -p /srv); rm -rf "$d"' 'd=$(mktemp -d -p ..); rm -rf "$d"' 'd=$(mktemp -d); rm -rf "$dd"' \
+    'echo "d=$(mktemp -d)"; rm -rf "$d"'; do
+    askcheck "rm of a variable not (or no longer) from mktemp asks: $c" "$(rp_payload "$c")" validate-bash.sh CLAUDE_PROJECT_DIR="$RP/proj"
+done
+# shellcheck disable=SC2016  # literal command text under test
+rp_check "a path that leaves the mktemp directory is judged as resolved" 2 'd=$(mktemp -d); rm -rf "$d/../../../etc"'
+check "the refusal names the project root" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh' 2>&1); grep -qF 'on the project root, its repository or a directory above them: ../proj (resolves to $RP/proj)' <<<\"\$out\"" _ "$(rp_payload 'rm -rf ../proj')"
+check "the refusal names the .git" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh' 2>&1); grep -qF \"on a repository's .git: .git/ (resolves to $RP/proj/.git)\" <<<\"\$out\"" _ "$(rp_payload 'rm -rf .git/')"
+# shellcheck disable=SC2016  # literal command text under test
+for c in 'rm -f .git/index.lock' 'rm -f .git/refs/heads/x.lock' 'rm -rf .git/rebase-merge' 'cd src && rm -rf .' \
+    'rm -rf .github' 'rm -rf build/.git.bak' 'rm -rf "$PWD/build"' 'cd src && rm -rf "$PWD"' \
+    'rm -rf "$CLAUDE_PROJECT_DIR/dist"' 'rm -rf $TMPDIR/x' 'rm -rf "${TMPDIR}"/x' 'rm -rf build/$x' \
+    'echo `date` && rm -rf build'; do
+    check "rm under a .git or beside it allowed: $c" 0 bash -c "out=\$(printf '%s' \"\$1\" | HOME=/home/gates-user TMPDIR=/tmp/gates-t CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh') && [[ -z \"\$out\" ]]" _ "$(rp_payload "$c")"
+done
+for c in 'rm -rf .git/objects' 'rm -rf .git/refs/' 'cd .git && rm -rf objects'; do
+    askcheck "rm of a .git's objects or refs asks: $c" "$(rp_payload "$c")" validate-bash.sh CLAUDE_PROJECT_DIR="$RP/proj"
+done
+for c in 'rm -rf .git' 'rm -rf .'; do
+    rp_check "rm of a .git or a directory under a temp root allowed: $c" 0 "$c" /tmp/gates-none
+done
+# This repository from its tests directory: the session's repository
+# top level, a linked worktree's .git file and a dot pattern that
+# matches an existing .git count. Run with the caller's HOME, where git
+# finds its safe.directory setting. A checkout under a temp root is
+# exempt, so the cases need one elsewhere.
+case "$REPO_ROOT" in
+    /tmp/* | /private/tmp/* | /var/folders/* | /private/var/folders/*) top_cases=() ;;
+    *) top_cases=('rm -rf ..' 'rm -rf ../.git' 'rm -rf ../.*' 'rm -rf ../.g?t' 'rm -rf .*') ;;
+esac
+for c in ${top_cases[@]+"${top_cases[@]}"}; do
+    rp_payload "$c" "$REPO_ROOT/tests" >"$WORKDIR/rp-top.json"
+    if [[ "$c" == 'rm -rf .*' ]]; then want=0; else want=2; fi
+    check "rm of the session repository's top level or .git (exit $want): $c" "$want" bash -c "CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh' <'$WORKDIR/rp-top.json'"
+done
+# A project below the repository's top level: a directory between the two
+# is above the project root, inside the repository, and refused.
+if [[ ${#top_cases[@]} -gt 0 ]]; then
+    rp_payload 'rm -rf ..' "$REPO_ROOT/extension/runtime" >"$WORKDIR/rp-up.json"
+    check "rm of a directory above the project root inside the repository refused" 2 bash -c "CLAUDE_PROJECT_DIR='$REPO_ROOT/extension/runtime' '$HOOKS/validate-bash.sh' <'$WORKDIR/rp-up.json'"
+    rp_payload 'rm -rf build' "$REPO_ROOT/extension/runtime" >"$WORKDIR/rp-up.json"
+    check "rm inside that project root still allowed" 0 bash -c "CLAUDE_PROJECT_DIR='$REPO_ROOT/extension/runtime' '$HOOKS/validate-bash.sh' <'$WORKDIR/rp-up.json'"
+fi
+
+echo ""
+echo "=== rm guard: find -delete and find -exec rm delete from their start paths (#389) ==="
+# A find that deletes (-delete, or -exec, -execdir, -ok, -okdir running
+# rm) is checked like an rm of each start path: outside the project, its
+# repository and the temp directories refused; from the project root or
+# a .git refused when nothing narrows what it selects (#388); a start
+# path that cannot be resolved asks.
+# shellcheck disable=SC2016  # literal command text under test
+for c in 'find .. -name x -exec rm -rf {} +' 'find / -name x -exec rm -rf {} \;' 'find /var/data -delete' \
+    'find .. -maxdepth 1 -name x -exec rm -rf {} +' 'find "$PWD/.." -name x -delete' 'find "$CLAUDE_PROJECT_DIR" -delete' \
+    'find . ../other -name x -delete' 'cd /var && find data -delete' 'find ~/Documents -name x -delete' \
+    'find -L /etc -name x -execdir rm {} \;' 'find /srv -name x -ok rm {} \;' 'find /srv -name x -okdir /bin/rm {} \;' \
+    'sudo find /opt -name x -exec sudo rm -f {} +' 'find /srv \( -name a -o -name b \) -delete' \
+    "find /srv -name x -exec echo {} ';' -delete" 'find -f /srv -name x -delete' \
+    'find . -delete' 'find . -mindepth 1 -delete' 'find ./ -exec rm -rf {} +' 'cd .. && find proj -delete' \
+    'find . -name .git -exec rm -rf {} +' "find . -name '*' -delete" "find . -iname '.GIT' -prune -exec rm -rf {} +" \
+    'find .git -delete' 'find vendor/lib/.git -depth -delete' \
+    "find . -name '[a\\]' -delete; cd /var && rm -rf data" 'echo `rm -rf ../other`'; do
+    rp_check "a deleting find refused: $c" 2 "$c"
+done
+check "the refusal names the start path" 0 bash -c "out=\$(printf '%s' \"\$1\" | CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh' 2>&1); grep -qF 'find deletion from a start path outside the project and the temp directories: .. (resolves to $RP)' <<<\"\$out\"" _ "$(rp_payload 'find .. -name x -exec rm -rf {} +')"
+# shellcheck disable=SC2016  # literal command text under test
+for c in "find . -name '*.tmp' -delete" 'find build -name x -exec rm -f {} +' 'find . -name x -exec rm -rf {} +' \
+    'find src -delete' "find $RP/proj/build -name '*.o' -delete" 'find /tmp/x -delete' 'find $TMPDIR/x -delete' \
+    'find .. -name x' 'find / -name x -exec ls {} \;' 'find . -name x -exec grep -l rm {} +' \
+    "find . -newer stamp -name '*.log' -exec rm {} \\;" 'cd src && find . -delete' 'find . ! -name .git -name "*.bak" -delete' \
+    'find src -name x -exec rm -f {} \; -path ../other -prune' 'find src -name x -exec rm -f {} + -path ../other -prune' \
+    "find . \\( -name '*.pyc' -o -name '*.pyo' \\) -delete" "find src -name '[ab]*.o' -delete" 'x=`cd /var && pwd`; rm -rf ./build'; do
+    check "a find inside the project or temp, or one that deletes nothing, allowed: $c" 0 bash -c "out=\$(printf '%s' \"\$1\" | HOME=/home/gates-user TMPDIR=/tmp/gates-t CLAUDE_PROJECT_DIR='$RP/proj' '$HOOKS/validate-bash.sh') && [[ -z \"\$out\" ]]" _ "$(rp_payload "$c")"
+done
+# shellcheck disable=SC2016  # literal command text under test
+for c in 'find "$D" -delete' 'find $SRC -name x -exec rm {} +' 'cd "$D" && find . -delete' 'find "a b" -delete' \
+    'find . -type f -delete' 'find . -maxdepth 1 -exec rm -rf {} +' "find . -name '*.o' -o -name x -delete" \
+    "find .git -name '*.lock' -delete" "find . -name '[.]git' -exec rm -rf {} +" 'find `pwd` -delete'; do
+    askcheck "a deleting find whose start or scope is uncertain asks: $c" "$(rp_payload "$c")" validate-bash.sh CLAUDE_PROJECT_DIR="$RP/proj"
 done
 
 echo ""

@@ -48,7 +48,9 @@ spec-gates uses four of them:
   recognized as that file. A path whose links it cannot resolve (a loop)
   asks.
 - `PreToolUse(Bash)` → `validate-bash.sh`: refuses destructive commands
-  (`rm` of root, home or a path outside the temp directories, read from
+  (`rm` of root, home, the project root, a `.git` or a path outside the
+  temp directories, also through `find -delete` or `find -exec rm`,
+  read from
   the command without its data: quoted heredoc bodies not fed to a shell,
   literal commit messages and `gh` bodies, redirect targets; a relative
   target counts as the path it resolves to, see "Relative `rm` targets";
@@ -190,15 +192,49 @@ refused when it lies outside the project root, the repository the
 session's working directory is in (a worktree elsewhere) and the temp
 directories. So `cd /var && rm -rf data` and `rm -rf ../../data` are
 refused like `rm -rf /var/data`, while `cd src && rm -rf build` runs.
+A target that resolves to the project root, the top level of the
+session's repository, a directory above either, or a `.git` (a
+directory, or the `.git` file of a linked worktree) is refused as well:
+`rm -rf .`, `rm -rf ../<project>`, `cd .. && rm -rf <project>`,
+`rm -rf ..` from a subdirectory and `rm -rf .git/` delete the project or
+its history. A dot pattern counts as `.git` when it matches an existing one
+(`rm -rf .*` or `rm -rf ../.*` where a `.git` is). Under a `.git`, the
+`objects` and `refs` directories ask; anything else there, such as
+`rm -f .git/index.lock`, runs. In the temp directories all of this is
+allowed.
 After `cd <dir>;` without `&&` both directories count, since the `cd`
 may have failed. A `cd` the hook cannot follow (`cd "$D"`, `cd -`,
 `popd`, a quoted name with a space) makes a later relative target ask.
-The limits: paths are resolved as text, so a symlink is not followed; a
-target that starts with a variable (`rm -rf "$D/x"`) is not resolved;
+A target that starts with `$PWD` (the directory the `rm` runs in),
+`$CLAUDE_PROJECT_DIR`, `$HOME` or `$TMPDIR` is resolved like a literal
+path, so `rm -rf "$PWD"` at the project root is refused. So is a
+variable assigned from `mktemp` earlier in the same command
+(`d=$(mktemp -d)`, also quoted, in backticks, or after `local` or
+`export`) until it is assigned again: it counts as a path in the temp
+directories, unless `mktemp` was given a directory (`-p`, `--tmpdir` or
+a template with a `/`). A target that starts with any other variable or
+a command substitution (`rm -rf "$D/x"`, `rm -rf "$(mktemp -d)"`) asks.
+The limits: paths are resolved as text, so a symlink is not followed;
 and `rm` is read as the command word, behind a wrapper such as `sudo`,
 after `find -exec` or `xargs`, and at the start of an `sh -c` or `eval`
 string. Scratch work belongs under `mktemp -d`, where deleting is
-allowed.
+allowed: `d=$(mktemp -d) && ... && rm -rf "$d"` runs.
+
+A `find` that deletes (`-delete`, or `-exec rm` and its `-execdir`,
+`-ok` and `-okdir` forms) is read as an `rm` of the paths it starts
+from, resolved the same way. A start path outside the project, its
+repository and the temp directories is refused
+(`find .. -name x -exec rm -rf {} +`, `find / -name x -delete`). From
+the project root or a `.git`, a `find` whose tests do not narrow what it
+selects is refused: no test, only options such as `-mindepth`, or a
+`-name` that matches `.git` (`find . -delete`,
+`find . -name '*' -delete`). One narrowed only by `-type` or
+`-maxdepth`, one with an `-o` outside parentheses, one whose `-name`
+pattern has a bracket or backslash, and a narrowed `find` in a `.git`
+ask. In-project cleanup such as `find . -name '*.tmp' -delete`,
+`find . \( -name '*.pyc' -o -name '*.pyo' \) -delete` or
+`find build -exec rm -f {} +` runs. A start path the hook cannot resolve
+(`find "$D" -delete`, a backtick substitution) asks.
 
 **Key files without a prompt.** A command that names a key file
 (`*.pem`, `*.key`, `id_rsa*` and the rest of the forbidden-name list)
@@ -227,8 +263,16 @@ comment, puts a variable or an option it does not know before the key
 variable, a glob or a brace (`-i $HOME/.ssh/k.pem`, `-i *.pem`; `~/` is
 fine), or gives the key another way (`-o "IdentityFile k.pem"`,
 `curl --cert=...`, `curl --cacert ca.crt`, anything after curl's `--`).
-Docker commands are judged as before: `docker run -v ./app.key:/run/app.key`
-asks. Without `lib/secrets.sh` the hook asks about every command.
+A container mount is judged by its host side, the file the container
+can read, whatever the container path or `:ro` says (#379): for
+`docker`, `podman` or `docker-compose` `run` or `create` (also
+`docker compose run` and `docker container run`), the host side of
+`-v`/`--volume <host>:<container>[:opts]` and the source of
+`--mount type=bind,source=<host>` asks when it is a key file
+(`docker run -v ~/k.pem:/k:ro`), and is refused when it is `~/.ssh`,
+`~/.gnupg`, `~/.aws` or `~/.gcloud` or a path in one. A named volume
+(`-v data:/var/lib/data`) is no host path. Without `lib/secrets.sh` the
+hook asks about every command, and still refuses those directories.
 
 Three setups name no key on the command line and so never ask:
 
@@ -237,15 +281,19 @@ Three setups name no key on the command line and so never ask:
   `scp out.tar build-box:/tmp/`;
 - a compose file: declare the bind mount of a key or licence file in
   `compose.yaml` (`volumes: ["./keys/app.key:/run/app.key:ro"]`) and run
-  `docker compose up -d`, instead of `docker run -v <key>:<path>`;
+  `docker compose up -d`, instead of `docker run -v <key>:<path>`, which
+  asks even read-only;
 - fixtures that are not secrets: name them `*.example`, `*.sample` or
   `*.template` (`server.key.example`), which every boundary allows.
 
 **The Bash checks are heuristics.** `validate-bash.sh` reads the command
 text, not what the shell will run. It recognises the common spellings
 listed above, blocks where a match is certain and asks where it is not,
-but it cannot parse every shell form. The git hooks and the CI boundary
-(`pre-commit`, `commit-msg`, `pr-check.sh`) are the enforcement backstop.
+but it cannot parse every shell form. A parse step that fails (an awk
+error on an input it cannot read) asks, naming the step, instead of
+letting the checks behind it see nothing. The git hooks and the CI
+boundary (`pre-commit`, `commit-msg`, `pr-check.sh`) are the enforcement
+backstop.
 
 **The Stop hook does not fail closed.** When `verify.sh` cannot run (no
 jq, no git, no policy), `verify-quality.sh` lets the session end and says
