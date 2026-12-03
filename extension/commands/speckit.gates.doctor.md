@@ -57,7 +57,8 @@ nothing is checked.
      commands must be regular skill or command files (a `--dev` install's
      symlinks fail), a registry entry that registers no gates command for
      any agent, or leaves one the extension provides unregistered for
-     claude, fails (fix: `specify integration upgrade --force`), gates
+     claude, fails (fix: `specify integration upgrade`, with `--force`
+     only if the old format remains), gates
      skills with the old `source: gates:commands/...` registration are
      flagged, a `--dev` install is flagged, and installed scripts without
      the execute bit are flagged.
@@ -98,7 +99,11 @@ nothing is checked.
      `ci:<step>` hold for a step the pipeline runs is stale and fails, and
      an unknown id gets a `[rec]`. A hold for a step the pipeline lacks is
      a `[rec]` naming the check CI gives up (exit code unchanged); for
-     `pr`, `project.sh --check` prints the step on its own.
+     `pr`, `project.sh --check` prints the step on its own. A `pr` step
+     that runs `pr-check.sh` and never sets `GATES_RUNTIME_DIR` gets a
+     `[rec]` too: it judges a pull request with that pull request's own
+     copy of the rules, where the template's step runs the base
+     revision's.
    - **Agent hooks**: each projected hook must be executable (Claude Code
      runs them by path).
    - **Attestations**: `.specify/gates/` and its `attestations.jsonl`

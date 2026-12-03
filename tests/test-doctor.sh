@@ -621,6 +621,16 @@ x
 x
 EOF
 healthy "all-enforced constitution -> doctor exit 0" "$(run_doctor "$DE")" "$LACK_ALL"
+# That pipeline's pr step runs the checkout's own pr-check.sh: doctor says
+# so, and the exit 0 above shows the line is a nudge, not a failure.
+TOTAL=$((TOTAL + 1))
+if grep -qF "[rec] the CI pr step runs pr-check.sh without GATES_RUNTIME_DIR" "$DE/out.txt"; then
+    echo "PASS: a healthy fixture with an own-copy pr step carries the nudge"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: a healthy fixture with an own-copy pr step carries no nudge"
+    FAIL=$((FAIL + 1))
+fi
 if grep -q "I. Enforced" "$DE/out.txt" && grep -q "II. Prose" "$DE/out.txt"; then
     echo "PASS: doctor lists enforced and prose-only principles"
     PASS=$((PASS + 1))
@@ -741,6 +751,16 @@ rc2="$(run_doctor "$U")"
 expect "a ci: hold leaves the exit code of a complete pipeline unchanged" "$rc" "$rc2"
 has "GitHub: the pr snippet completes the pipeline" "$U" "[ok]  CI pipeline (.github/workflows/gates.yml) has every template step"
 lacks "GitHub: the pr snippet leaves the gates step proven" "$U" "step is proven to run and fail it"
+lacks "GitHub: the pr snippet runs the base's runtime, no nudge" "$U" "[rec] the CI pr step runs pr-check.sh without GATES_RUNTIME_DIR"
+# A pr step that calls the checkout's pr-check.sh counts as the step, and
+# judges a pull request by its own copy of the rules: a nudge, and still
+# a complete pipeline (the healthy constitution fixture above shows the
+# nudge is no failure).
+# shellcheck disable=SC2016  # the text is pipeline content
+printf 'on: [push, pull_request]\njobs:\n  g:\n    steps:\n      - run: bash .specify/gates/verify.sh --boundary ci\n      - run: bash .specify/gates/canary.sh\n      - run: bash .specify/gates/pr-check.sh\n      # GATES_RUNTIME_DIR="$rt" bash "$rt/pr-check.sh"\n' >"$U/.github/workflows/gates.yml"
+run_doctor "$U" >/dev/null
+has "a pr step without GATES_RUNTIME_DIR gets a nudge" "$U" "[rec] the CI pr step runs pr-check.sh without GATES_RUNTIME_DIR, so a pull request is judged by its own copy of the rules"
+has "the nudge leaves the pipeline complete" "$U" "[ok]  CI pipeline (.github/workflows/gates.yml) has every template step"
 rm -f "$U/.github/workflows/gates.yml"
 {
     printf 'gates:\n  script:\n    - bash .specify/gates/verify.sh --boundary ci\n    - bash .specify/gates/canary.sh\n\n'
@@ -749,6 +769,7 @@ rm -f "$U/.github/workflows/gates.yml"
 run_doctor "$U" >/dev/null
 has "GitLab: the pr snippet completes the pipeline" "$U" "[ok]  CI pipeline (.gitlab-ci.yml) has every template step"
 lacks "GitLab: the pr snippet leaves the gates step proven" "$U" "step is proven to run and fail it"
+lacks "GitLab: the pr snippet runs the base's runtime, no nudge" "$U" "[rec] the CI pr step runs pr-check.sh without GATES_RUNTIME_DIR"
 rm -f "$U/.gitlab-ci.yml"
 {
     printf "pipeline {\n  stages {\n    stage('Gates') {\n      steps {\n        sh 'bash .specify/gates/verify.sh --boundary ci'\n        sh 'bash .specify/gates/canary.sh'\n      }\n    }\n"
@@ -758,6 +779,7 @@ rm -f "$U/.gitlab-ci.yml"
 run_doctor "$U" >/dev/null
 has "Jenkins: the pr snippet completes the pipeline" "$U" "[ok]  CI pipeline (Jenkinsfile) has every template step"
 lacks "Jenkins: the pr snippet leaves the gates step proven" "$U" "step is proven to run and fail it"
+lacks "Jenkins: the pr snippet runs the base's runtime, no nudge" "$U" "[rec] the CI pr step runs pr-check.sh without GATES_RUNTIME_DIR"
 rm -f "$U/Jenkinsfile"
 # The docs carry the same snippets (#235): each fenced block that opens
 # with the snippet's first line equals it.
@@ -1105,7 +1127,7 @@ lacks "a registered command is not called unregistered" "$IH" "speckit.gates.doc
 jq '.extensions.gates.registered_commands = {} | .extensions.gates.registered_skills = []' \
     "$IH/.specify/extensions/.registry" >"$IH/reg.tmp" && mv "$IH/reg.tmp" "$IH/.specify/extensions/.registry"
 run_doctor "$IH" >/dev/null
-has "an empty registration fails" "$IH" "[MISSING] the extension registry lists no gates command for any agent, so no /speckit.gates.* command loads — run \`specify integration upgrade --force\`"
+has "an empty registration fails" "$IH" "[MISSING] the extension registry lists no gates command for any agent, so no /speckit.gates.* command loads — run \`specify integration upgrade\` (add --force only if the old format remains"
 # Skills rendered with the old registration (#311): Spec Kit no longer
 # claims them.
 printf -- '---\nname: "speckit-gates-doctor"\nmetadata:\n  source: "gates:commands/speckit.gates.doctor.md"\n---\n' \

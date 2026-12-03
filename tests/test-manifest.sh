@@ -176,6 +176,36 @@ rm -rf "$C/.github"
 printf 'gates:\n  script:\n    - bash .specify/gates/verify.sh --boundary ci\n    - bash .specify/gates/pr-check.sh\n' >"$C/.gitlab-ci.yml"
 rm -f "$C/$GATES_HOLDS_REL"
 eq "GitLab pipeline" "canary" "$(gates_ci_missing "$C")"
+# A pr step that runs the checkout's pr-check.sh and never sets
+# GATES_RUNTIME_DIR is judged by the merge request's own runtime.
+ok "a bare pr-check.sh call is the pull request's own copy" gates_ci_pr_own_copy "$C"
+# shellcheck disable=SC2016  # the text is pipeline content
+printf '    # GATES_RUNTIME_DIR="$rt/.specify/gates" bash "$rt/.specify/gates/pr-check.sh"\n' >>"$C/.gitlab-ci.yml"
+ok "a commented-out GATES_RUNTIME_DIR does not count" gates_ci_pr_own_copy "$C"
+printf '    - MY_GATES_RUNTIME_DIR=x true\n' >>"$C/.gitlab-ci.yml"
+ok "another variable ending in the name does not count" gates_ci_pr_own_copy "$C"
+# shellcheck disable=SC2016  # the text is pipeline content
+printf '    - GATES_RUNTIME_DIR="$rt/.specify/gates" bash "$rt/.specify/gates/pr-check.sh"\n' >>"$C/.gitlab-ci.yml"
+rc=0; gates_ci_pr_own_copy "$C" || rc=$?
+eq "a pr step run through GATES_RUNTIME_DIR is the base's" 1 "$rc"
+# The variable set as a YAML key or in a Jenkins environment block counts;
+# a line that only reads it does not.
+PRJOB='gates:\n  script:\n    - bash .specify/gates/verify.sh --boundary ci\n    - bash .specify/gates/pr-check.sh\n'
+# shellcheck disable=SC2059  # the format is the fixture
+printf "$PRJOB"'  variables:\n    GATES_RUNTIME_DIR: /opt/base/.specify/gates\n' >"$C/.gitlab-ci.yml"
+rc=0; gates_ci_pr_own_copy "$C" || rc=$?
+eq "GATES_RUNTIME_DIR as a YAML variable counts" 1 "$rc"
+# shellcheck disable=SC2059,SC2016
+printf "$PRJOB"'    - echo "${GATES_RUNTIME_DIR:-unset}"; test -n "${GATES_RUNTIME_DIR:-}"\n' >"$C/.gitlab-ci.yml"
+ok "reading GATES_RUNTIME_DIR does not count" gates_ci_pr_own_copy "$C"
+rm -f "$C/.gitlab-ci.yml"
+printf "pipeline {\n  environment { GATES_RUNTIME_DIR = '/opt/base/.specify/gates' }\n  stages { stage('Gates') { steps { sh 'bash .specify/gates/verify.sh --boundary ci'; sh 'bash .specify/gates/pr-check.sh' } } }\n}\n" >"$C/Jenkinsfile"
+rc=0; gates_ci_pr_own_copy "$C" || rc=$?
+eq "GATES_RUNTIME_DIR in a Jenkins environment block counts" 1 "$rc"
+rm -f "$C/Jenkinsfile"
+printf 'gates:\n  script:\n    - bash .specify/gates/verify.sh --boundary ci\n' >"$C/.gitlab-ci.yml"
+rc=0; gates_ci_pr_own_copy "$C" || rc=$?
+eq "a pipeline without a pr step has no own-copy pr step" 1 "$rc"
 rm -f "$C/.gitlab-ci.yml"
 printf "stage('Gates') { sh 'bash .specify/gates/verify.sh --boundary ci'; sh 'bash .specify/gates/canary.sh'; sh 'bash .specify/gates/pr-check.sh' }\n" >"$C/Jenkinsfile"
 eq "Jenkins pipeline with every step" "" "$(gates_ci_missing "$C")"
@@ -187,6 +217,8 @@ for tpl in github/gates.yml gitlab/gates.gitlab-ci.yml jenkins/Jenkinsfile.gates
         jenkins/*) cp "$REPO_ROOT/extension/ci/$tpl" "$C/Jenkinsfile" ;;
     esac
     eq "shipped template $tpl has no drift" "" "$(gates_ci_missing "$C")"
+    rc=0; gates_ci_pr_own_copy "$C" || rc=$?
+    eq "shipped template $tpl runs the base revision's pr-check.sh" 1 "$rc"
 done
 
 echo ""

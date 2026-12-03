@@ -243,6 +243,58 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
     inconclusive.
   - The covering script's `spec.cover.timeout_s` stays wall-clock: its
     timeout only makes the block run.
+- **The order of two code spans no longer decides the message verdict**
+  (#355, found downstream). The `.claude/` path rule also removed the closing
+  backtick of a code span that ended in such a path, so the rest of the
+  line paired its backticks wrongly: a later span fell outside any span
+  and was refused as the standalone product name, while the same two
+  spans in the other order passed. The path rule now stops at a backtick.
+- **The AI-branding rules judge prose, not quoted code** (#356,
+  found downstream). A branding term was refused inside an inline code span, a
+  fenced code block and a link target, and the standalone product name
+  inside a fenced block, so a description that quoted a command or linked
+  a repository failed. Both checks now skip inline spans, closed fenced
+  blocks and inline link targets. Link text, bare URLs and an unclosed
+  fence are still judged, and an attribution ("generated with", "written
+  by" and the like) is refused inside code as before. No allow phrase is
+  added by default.
+- **The GitLab pr step can skip the description of a bot's MR by source
+  branch** (#357, found downstream). The template detects a bot by
+  `GITLAB_USER_LOGIN`, so a bot that runs under a person's access token
+  was not detected and its quoted release notes failed the message
+  rules. The pr script has a new `bot_branches` list, empty by default:
+  the description of an MR from a branch of the same project that starts
+  with a listed prefix is not checked; title, commits, Protected-Change
+  declarations and the secret scan still are. Set it only with a
+  protected-branch rule on the prefix. To adopt it, copy the block from
+  the template into your pipeline file.
+- **The docs name every index-reading command for
+  `GATES_GIT_INDEX_FILE`** (#359, found downstream). The README and How it
+  works gave only `git diff --cached`. A project gate that runs
+  `git ls-files`, `git ls-files -s`, `git write-tree` or
+  `git grep --cached` needs the same `GIT_INDEX_FILE` prefix, or it reads
+  the repository's index, not the commit's, under `git commit -a` and
+  `git commit <paths>`. The 0.5.1 upgrade note below names them too.
+- **README "Upgrade" runs `specify integration upgrade` without
+  `--force` first** (#359, found downstream). A plain run renders the gates
+  skills in the current format and keeps a customized managed file;
+  `--force` overwrites it and is needed only when the old format remains.
+  Spec Kit CLI 1.4.4 and later exit non-zero when no integration is
+  installed. Doctor's advice for an old-format
+  skill registration now says the same: run it plain, and add `--force`
+  only if the old format remains.
+- **README "Upgrade" says that `project.sh` in one worktree updates the
+  hook stubs of every worktree** (#359, found downstream). The stubs live in
+  the common git directory. The stub stays compatible with older
+  runtimes: it runs the hook the checked-out branch projected.
+- **Doctor flags a pr step that judges a pull request with its own
+  runtime** (#358, found downstream). Any CI line that calls `pr-check.sh`
+  counts as the `pr` step, so a project-owned gates job that runs the
+  checkout's copy was reported as complete, although a pull request that
+  edits the message rules or the secret scan then passes its own check.
+  Doctor prints a `[rec]` when the pipelines run `pr-check.sh` and never
+  set `GATES_RUNTIME_DIR`; the exit code is unchanged. README "Upgrade"
+  says to copy the template's `pr` step to get base-branch judging.
 
 ## 0.6.1 — 2026-11-05
 
@@ -558,7 +610,9 @@ npm ci`. The gate still fails until the install matches.
   `GIT_INDEX_FILE="$GATES_GIT_INDEX_FILE" git diff --cached --name-only`.
   Gate commands no longer inherit `GIT_INDEX_FILE`, so without it they
   read the repository's index, not the commit's (`git commit -a`,
-  `git commit <paths>`).
+  `git commit <paths>`). The same goes for anything else that reads the
+  index: `git ls-files`, `git ls-files -s`, `git write-tree` and
+  `git grep --cached` need the same prefix.
 - `hooks.local.d` rules and the time limits of accept blocks and project
   gates now need `mkfifo` (POSIX; the accept-block lease already did).
 

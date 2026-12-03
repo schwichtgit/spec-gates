@@ -652,6 +652,20 @@ user names in its `bots` list (`renovate-bot dependabot` by default; put
 your bots' user names there). A pipeline a person starts or retries
 checks the description.
 
+A bot that runs under a person's access token has that person's login,
+so the `bots` list does not detect it, and adding the login would skip
+that person's own MRs too. For that case the script has `bot_branches`,
+empty by default: a space-separated list of source-branch prefixes (for
+example `bot_branches="renovate/"`). The description of an MR whose
+source branch starts with one of them is not checked; its title, commits,
+Protected-Change declarations and secret scan are, as for a bot user. An
+MR from a fork never matches. Whoever may push a branch picks its name,
+so set a prefix only together with a protected-branch rule (for example
+`renovate/*`) that lets no account but the bot's push or create branches
+under it. Without that rule anyone who can push skips the description
+check by naming a branch. With it, the person whose token the bot uses
+still can.
+
 ```yaml
 # spec-gates pr step (GitLab): add as a job to the pipeline file that
 # runs verify.sh --boundary ci. pr-check.sh needs bash, git, jq and
@@ -675,6 +689,17 @@ gates-pr:
           export CI_MERGE_REQUEST_DESCRIPTION="" CI_MERGE_REQUEST_DESCRIPTION_IS_TRUNCATED=false
           ;;
       esac
+      bot_branches=""
+      set -f
+      for p in $bot_branches; do
+        case "${CI_MERGE_REQUEST_SOURCE_PROJECT_ID:-fork}:${CI_MERGE_REQUEST_SOURCE_BRANCH_NAME:-}" in
+          "${CI_MERGE_REQUEST_PROJECT_ID:-none}:$p"*)
+            echo "pr-check: the source branch ${CI_MERGE_REQUEST_SOURCE_BRANCH_NAME} has the bot branch prefix $p; its description (quoted release notes) is not checked"
+            export CI_MERGE_REQUEST_DESCRIPTION="" CI_MERGE_REQUEST_DESCRIPTION_IS_TRUNCATED=false
+            ;;
+        esac
+      done
+      set +f
       base="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
       if [ -z "$base" ]; then
         bash .specify/gates/pr-check.sh
@@ -764,7 +789,10 @@ To see what a commit holds, read the index git uses for it, which
 `verify.sh` exports its absolute path as `GATES_GIT_INDEX_FILE`
 (outside a hook, the repository's own index), and
 `GIT_INDEX_FILE="$GATES_GIT_INDEX_FILE" git diff --cached --name-only`
-lists exactly the committed files.
+lists exactly the committed files. The same goes for anything else that
+reads the index: `git ls-files`, `git ls-files -s`, `git write-tree` and
+`git grep --cached` need the same prefix, or they read the repository's
+own index and miss a path the commit adds.
 
 **Project gates.** A project declares its own checks next to whatever
 the orchestrator runs, under `hooks.verify-quality.gates`, an object
@@ -1600,6 +1628,13 @@ step the pipeline lacks is a `[rec]`, not an `[ok]`, naming the check CI
 gives up (for `pr`: PR titles, descriptions and Protected-Change
 declarations are not checked in CI); the `pr` step can be added on its
 own (see "Adopting only the pr step" above).
+
+Any live line that calls `pr-check.sh` counts as the `pr` step. A step
+that calls the checkout's copy and never sets `GATES_RUNTIME_DIR` judges
+a pull request by the rules that pull request carries, so one that edits
+the message rules or the secret scan passes its own check. Doctor prints
+a `[rec]` for it, not a failure: copy the template's `pr` step, which
+runs the base revision's runtime.
 
 The check reads files, so it has limits. Read as live: a GitHub
 `if:`, `continue-on-error:` or event filter (`branches:`, `paths:`)

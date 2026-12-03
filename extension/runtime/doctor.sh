@@ -209,7 +209,7 @@ install_checks() {
         # check. registered_skills says nothing here: Spec Kit 1.2.x leaves
         # it empty on a healthy install. An entry without the key at all
         # (older Spec Kit) is not judged.
-        REG_FIX="run \`specify integration upgrade --force\` (or reinstall the extension, README \"Upgrade\")"
+        REG_FIX="run \`specify integration upgrade\` (add --force only if the old format remains; README \"Upgrade\")"
         if jq -e '.extensions.gates | has("registered_commands")' "$REG" >/dev/null 2>&1 \
             && ! jq -e '[.extensions.gates.registered_commands[]? | arrays | .[]] | length > 0' "$REG" >/dev/null 2>&1; then
             echo "${BAD}the extension registry lists no gates command for any agent, so no /speckit.gates.* command loads — $REG_FIX"
@@ -239,7 +239,7 @@ install_checks() {
         [[ -f "$rf" ]] && grep -qE '^[[:space:]]*source:[[:space:]]*["'"'"']?gates:' "$rf" && REG_OLD=$((REG_OLD + 1))
     done
     if [[ "$REG_OLD" -gt 0 ]]; then
-        echo "${REC}$REG_OLD gates skill(s) carry the old registration (source: gates:commands/...), which Spec Kit no longer updates or removes — run \`specify integration upgrade --force\` (or reinstall the extension, README \"Upgrade\")"
+        echo "${REC}$REG_OLD gates skill(s) carry the old registration (source: gates:commands/...), which Spec Kit no longer updates or removes — run \`specify integration upgrade\` (add --force only if the old format remains, or reinstall the extension, README \"Upgrade\")"
     fi
     if [[ -d "$PROJECT_ROOT/.specify/extensions/gates/.specify-dev" ]]; then
         echo "${REC}this is a --dev install (for developing spec-gates itself); other clones will not have its files — install from a release zip"
@@ -683,6 +683,12 @@ if declare -f gates_ci_missing >/dev/null 2>&1 && [[ -d "$PROJECT_ROOT/.specify/
         # A ci: hold is judged like a file hold: an id the template lacks is
         # a stray line, a hold for a step the pipeline runs is stale.
         CI_PRESENT="$(gates_ci_present "$PROJECT_ROOT")"
+        # A pr step that runs the checkout's own pr-check.sh is present,
+        # and judges a pull request by the rules that pull request carries:
+        # a nudge, since the step still checks every other one.
+        if declare -f gates_ci_pr_own_copy >/dev/null 2>&1 && gates_ci_pr_own_copy "$PROJECT_ROOT"; then
+            echo "${REC}the CI pr step runs pr-check.sh without GATES_RUNTIME_DIR, so a pull request is judged by its own copy of the rules, not the base branch's — copy the template's pr step (.specify/extensions/gates/ci/), which runs the base revision's runtime"
+        fi
         if [[ -n "$CI_ACKS" ]]; then
             while IFS= read -r cid; do
                 if [[ -z "$(gates_ci_step_re "$cid")" ]]; then
