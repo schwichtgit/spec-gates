@@ -372,6 +372,51 @@ expect "inherited hook variables -> suite fails naming core.bare" \
     "$RC_WT:$(grep -c "^canary: worktree -- ACCEPTED.*core.bare to 'true'" <<<"$OUT_WT" || true)" "1:1"
 cp "$REPO_ROOT/extension/runtime/lib/watch.sh" "$FIX/.specify/gates/lib/"
 
+# --- #403: the sandboxes ignore the user's global git config ---
+echo ""
+echo "=== a hostile global git config (#403) ==="
+GHOOKS="$WORKDIR/global-hooks"
+mkdir -p "$GHOOKS"
+printf '#!/bin/sh\n# sentinel global hook\nexit 0\n' >"$GHOOKS/pre-commit"
+chmod +x "$GHOOKS/pre-commit"
+cp "$GHOOKS/pre-commit" "$WORKDIR/global-pre-commit.orig"
+printf '.specify/\n' >"$WORKDIR/global-excludes"
+printf '[core]\n\thooksPath = %s\n\texcludesFile = %s\n' "$GHOOKS" "$WORKDIR/global-excludes" \
+    >"$WORKDIR/global-gitconfig"
+# Every canary that runs at all (the linter canaries skip on a host
+# without the linters) is blocked under it.
+GCJSON="$(GIT_CONFIG_GLOBAL="$WORKDIR/global-gitconfig" CLAUDE_PROJECT_DIR="$FIX" \
+    bash "$FIX/.specify/gates/canary.sh" --json 2>/dev/null || true)"
+expect "hostile global config: no canary accepted or failed, all 20 reported" \
+    "$(jq -r '"\([.canaries[] | select(.status == "accepted") | .id] | join(",")) \(.failed) \(.canaries | length)"' <<<"$GCJSON" 2>/dev/null)" " 0 20"
+expect "hostile global config: every git-boundary canary blocked" \
+    "$(jq -r '[.canaries[] | select(.id | IN("secret","credential","protected","branding","pr","contract","worktree","staged")) | .status] | join(",")' <<<"$GCJSON" 2>/dev/null)" \
+    "blocked,blocked,blocked,blocked,blocked,blocked,blocked,blocked"
+expect "hostile global config: the global pre-commit hook is untouched" \
+    "$(cmp -s "$GHOOKS/pre-commit" "$WORKDIR/global-pre-commit.orig" && echo same || echo changed)" same
+# Git reads $XDG_CONFIG_HOME/git/ignore with no config at all.
+mkdir -p "$WORKDIR/xdg/git"
+printf '.specify/\n' >"$WORKDIR/xdg/git/ignore"
+expect "an XDG git/ignore listing .specify/: the commit canaries still block" \
+    "$(XDG_CONFIG_HOME="$WORKDIR/xdg" CLAUDE_PROJECT_DIR="$FIX" \
+        bash "$FIX/.specify/gates/canary.sh" --json --only worktree,staged 2>/dev/null \
+        | jq -r '[.canaries[].status] | join(",")')" "blocked,blocked"
+# Without the isolation, a hooks path outside the sandbox is refused
+# before anything is installed there.
+GCBAD="$WORKDIR/global-config-unisolated"
+project_fixture "$GCBAD"
+grep -v '^export GIT_CONFIG_GLOBAL=' "$REPO_ROOT/extension/runtime/canary.sh" >"$GCBAD/.specify/gates/canary.sh"
+printf '[core]\n\thooksPath = %s\n' "$GHOOKS" >"$WORKDIR/global-gitconfig-hooks"
+for gcid in worktree staged; do
+    RC_GC=0
+    OUT_GC="$(GIT_CONFIG_GLOBAL="$WORKDIR/global-gitconfig-hooks" CLAUDE_PROJECT_DIR="$GCBAD" \
+        bash "$GCBAD/.specify/gates/canary.sh" --only "$gcid" 2>&1)" || RC_GC=$?
+    expect "unisolated $gcid canary: a global hooks path is refused (exit 2)" \
+        "$RC_GC:$(grep -c "sandbox setup failed: $gcid hooks path .* is outside the sandbox" <<<"$OUT_GC" || true)" "2:1"
+    expect "unisolated $gcid canary: the global pre-commit hook is untouched" \
+        "$(cmp -s "$GHOOKS/pre-commit" "$WORKDIR/global-pre-commit.orig" && echo same || echo changed)" same
+done
+
 # --- skipped semantics: absent tool, and the policy-enabled gap rule ---
 echo ""
 echo "=== skipped vs enforcement-gap semantics ==="
