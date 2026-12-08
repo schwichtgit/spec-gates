@@ -1073,7 +1073,10 @@ snapshot and the lines never count as a block's writes.
 
 **Canaries.** `canary.sh` (projected next to `verify.sh`) plants known
 violations in `mktemp` sandboxes and requires the real entrypoints to
-reject them, 20 probes in all:
+reject them, 20 probes in all. The sandboxes ignore the user's global
+and system git config (`GIT_CONFIG_GLOBAL=/dev/null`,
+`GIT_CONFIG_NOSYSTEM=1`), and a canary never installs a hook outside its
+sandbox:
 
 - the format, markdown and shell probes run through `verify.sh` itself;
   when the tool is missing but the policy enables it, the probe fails as
