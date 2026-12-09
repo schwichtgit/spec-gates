@@ -10,6 +10,18 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
 
 ## [Unreleased]
 
+### Added
+
+- **Every pull request installs the package on Ubuntu as a consumer
+  does** (#394). A new CI job builds the zip as the release does,
+  installs it into a fresh project with the latest Spec Kit release
+  (`specify init`, `specify extension add`,
+  `specify integration upgrade`), runs `project.sh` with its canaries,
+  doctor and a commit through the git hooks, and feeds every agent hook its input over a
+  pipe and over a UNIX socket, the Linux and WSL2 case of #348. The
+  check is `tests/linux/e2e.sh`; `tests/linux/Containerfile` runs it
+  locally with podman or docker.
+
 ### Fixed
 
 - **The canary suite no longer reads the user's global git config**

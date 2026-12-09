@@ -59,7 +59,7 @@ authoritative version; the short form:
 
 4. Commits follow Conventional Commits: no emoji, subject ≤ 72 characters.
 5. Fill in the pull request template; CI must be green (gate, canaries,
-   suites, the macOS bash 3.2 job) before review. Each PR also gets a
+   suites, the macOS bash 3.2 job, the Linux end-to-end job) before review. Each PR also gets a
    **unit test results** check and a comment with per-suite counts and the
    runtime's line coverage (measured with bashcov; it reports and never
    blocks; locally, as root in a Linux container with bashcov installed:
@@ -72,6 +72,32 @@ through specify → clarify → plan → tasks → implement. A feature's succes
 criteria become executable `accept` blocks in its `tasks.md`, and flipping its
 spec to `Status: Complete` turns enforcement of those criteria on — see
 `docs/how-it-works.md` for the pipeline.
+
+### The Linux end-to-end check
+
+The `linux-consumer` CI job runs `tests/linux/e2e.sh` on Ubuntu as a
+normal user: it builds the package with `.github/scripts/build-package.sh`
+(the release's build), installs it into a fresh project with the latest
+Spec Kit release, runs `project.sh`, doctor and a commit through the
+hooks, and feeds every agent hook its input over a pipe and over a UNIX
+socket. To run it locally from the repository root, with podman or docker
+(no registry login; the image is public):
+
+```bash
+podman build -t gates-e2e -f tests/linux/Containerfile tests/linux
+podman run --rm -v "$PWD:/src:ro" gates-e2e
+# or: docker build ... / docker run ..., same arguments
+```
+
+The checkout is mounted read-only; the run writes only inside the
+container and prints one PASS or FAIL line per check. The script also
+runs directly on Linux or macOS with `git`, `jq`, `python3`, `node`,
+`uv`, `zip` and network access (`bash tests/linux/e2e.sh`): it installs
+the Spec Kit CLI and shellcheck into its own work directory, not over
+yours. `SPECKIT_REF=<tag>` tests another Spec Kit release, `E2E_WORK=<dir>`
+keeps the project and logs, and `E2E_SKIP_CANARY=1` skips the canary
+suite for a quicker run. A new agent hook needs a probe in `e2e.sh`, or
+the check fails.
 
 ### Bumping the shellcheck pin
 

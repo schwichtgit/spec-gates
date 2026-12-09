@@ -39,16 +39,16 @@ present() { # <path>
     if [[ -e "$1" ]]; then echo yes; else echo no; fi
 }
 
-# Stage the package exactly as .github/workflows/release.yml does.
+# Stage the package with the script release.yml builds it with, then put
+# its gates/ directory where `specify extension add` unpacks it.
+BUILD="$REPO_ROOT/.github/scripts/build-package.sh"
 STAGE="$WORKDIR/consumer/.specify/extensions/gates"
-mkdir -p "$STAGE"
-cp -R "$REPO_ROOT/extension/extension.yml" "$REPO_ROOT/extension/commands" \
-    "$REPO_ROOT/extension/runtime" "$REPO_ROOT/extension/ci" \
-    "$REPO_ROOT/extension/constitution" "$STAGE/"
-# Tolerated so a MISSING file is reported by the assertions below rather than
-# aborting the suite — the assertions are the diagnostic, not the copy.
-cp "$REPO_ROOT/extension/.markdownlint-cli2.jsonc" "$STAGE/" 2>/dev/null || true
-cp "$REPO_ROOT/README.md" "$REPO_ROOT/LICENSE" "$REPO_ROOT/CHANGELOG.md" "$STAGE/"
+mkdir -p "$WORKDIR/consumer/.specify/extensions"
+# Tolerated so a broken build is reported by the assertions below rather
+# than aborting the suite: the assertions are the diagnostic.
+BUILT="$(bash "$BUILD" "$WORKDIR/dist" 2>&1)" || true
+expect "build-package.sh builds the zip" "$([[ -f "$BUILT" ]] && echo yes || echo "no: $BUILT")" "yes"
+mv "$WORKDIR/dist/gates" "$STAGE" 2>/dev/null || mkdir -p "$STAGE"
 
 echo "=== package contents ==="
 expect "nested markdownlint config ships at the extension root" \
@@ -56,19 +56,22 @@ expect "nested markdownlint config ships at the extension root" \
 expect "constitution corpus ships (issue #31 regression)" \
     "$(present "$STAGE/constitution/manifest.yml")" "yes"
 
-# release.yml probes the zip for the files the commands need: every probe
+# The build probes the zip for the files the commands need: every probe
 # must exist in the staged package, and the probe list must cover the git
-# hooks and the shellcheck installer with its pins (#172).
-PROBES="$(sed -n 's/^ *for probe in \(.*\); do$/\1/p' "$REPO_ROOT/.github/workflows/release.yml" | tr ' ' '\n')"
-expect "release.yml has a probe list" "$([[ -n "$PROBES" ]] && echo yes || echo no)" "yes"
+# hooks and the shellcheck installer with its pins (#172). The release
+# builds with that script, not a copy of its steps.
+PROBES="$(bash "$BUILD" --probes)"
+expect "build-package.sh has a probe list" "$([[ -n "$PROBES" ]] && echo yes || echo no)" "yes"
+expect "release.yml builds the package with build-package.sh" \
+    "$(grep -qE '^[[:space:]]*run: bash \.github/scripts/build-package\.sh dist$' "$REPO_ROOT/.github/workflows/release.yml" && echo yes || echo no)" "yes"
 MISSING_PROBES=""
 while IFS= read -r probe; do
     [[ -n "$probe" && ! -e "$STAGE/${probe#gates/}" ]] && MISSING_PROBES="$MISSING_PROBES $probe"
 done <<<"$PROBES"
-expect "every release.yml probe is in the package" "$MISSING_PROBES" ""
+expect "every build probe is in the package" "$MISSING_PROBES" ""
 for f in hooks/git/pre-commit hooks/git/commit-msg hooks/git/pre-merge-commit hooks/git/stub.sh \
     install-shellcheck.sh shellcheck.sha256; do
-    expect "release.yml probes runtime/$f" \
+    expect "build-package.sh probes runtime/$f" \
         "$(grep -qxF "gates/runtime/$f" <<<"$PROBES" && echo yes || echo no)" "yes"
 done
 
