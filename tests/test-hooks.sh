@@ -1332,6 +1332,280 @@ check "untracked .specify: the skip says no runtime" 0 \
     grep -qF "pre-commit skipped -- this branch has no gates runtime" "$UOUT"
 
 # ===========================================================================
+echo ""
+echo "=== git.gate_index: the gate judges the staged tree (#378) ==="
+# A repository that ignores its projected runtime, with a project gate that
+# fails when a.txt holds "bad" and a probe that records where it ran and
+# which files the commit holds. TMPDIR is the test's own, so a checkout
+# left behind is seen.
+GI="$WORKDIR/gate-index"
+GI_TMP="$WORKDIR/gate-index-tmp"
+GI_OUT="$WORKDIR/gate-index.err"
+GI_PROBE="$WORKDIR/gate-index.probe"
+mkdir -p "$GI" "$GI_TMP"
+git -C "$GI" init -q -b feat
+git -C "$GI" config user.email t@example.com
+git -C "$GI" config user.name tester
+project_runtime "$GI" "true"
+printf '%s\n' node_modules .specify/gates/verify.sh .specify/gates/lib/ \
+    .specify/gates/attestations.jsonl .specify/gates/output/ .specify/gates/.lock/ >"$GI/.gitignore"
+cat >"$GI/nobad.sh" <<'SH'
+if grep -q bad a.txt; then echo "a.txt holds bad"; exit 1; fi
+SH
+cat >"$GI/probe.sh" <<'SH'
+{ pwd -P
+  nm=none; [[ -d node_modules ]] && nm=dir; [[ -L node_modules ]] && nm=link
+  bin=no; [[ -x node_modules/.bin/prettier ]] && bin=yes
+  echo "node_modules=$nm bin=$bin"
+  GIT_INDEX_FILE="$GATES_GIT_INDEX_FILE" git diff --cached --name-only | sort | tr '\n' ' '; echo; } >"$GI_PROBE"
+SH
+gi_policy() { # <gate_index> [extra hooks json]
+    printf '{ "hooks": { %s "verify-quality": { "orchestrator": "none", "severity": "error", "gates": { "nobad": { "command": "bash nobad.sh", "timeout_s": 60 }, "probe": { "command": "bash probe.sh", "timeout_s": 60 } } } }, "git": { "block_main_commits": false, "conventional_commits": false, "gate_index": %s } }' \
+        "${2:-}" "$1" >"$GI/.specify/gates/policy.json"
+}
+gi_policy true
+echo good >"$GI/a.txt"
+echo one >"$GI/b.txt"
+( cd "$GI" && git add -A && git commit -q --no-verify -m seed ) >/dev/null 2>&1
+GIHOOKS="$(git -C "$GI" rev-parse --git-path hooks)"
+[[ "$GIHOOKS" == /* ]] || GIHOOKS="$GI/$GIHOOKS"
+mkdir -p "$GIHOOKS"
+cp "$GITHOOKS/pre-commit" "$GIHOOKS/pre-commit"
+chmod +x "$GIHOOKS/pre-commit"
+export GI_PROBE
+gi_commit() { # <dir> [git commit args...]: commit with the test's TMPDIR, stderr to GI_OUT
+    local d="$1"
+    shift
+    rm -f "$GI_PROBE"
+    (cd "$d" && TMPDIR="$GI_TMP" git commit -q "$@" -m "probe") >/dev/null 2>"$GI_OUT"
+}
+# Nothing of the checkout is left: no temporary directory, no worktree
+# registration, no stash entry.
+gi_clean() { # <label> <dir> <worktrees>
+    check "gate_index $1: the temporary checkout is removed" 0 \
+        test -z "$(find "$GI_TMP" -mindepth 1 -maxdepth 1 -name 'gates-index.*' 2>/dev/null)"
+    check "gate_index $1: no worktree registration is left" 0 \
+        test "$(git -C "$2" worktree list --porcelain | grep -c '^worktree ')" == "$3"
+    check "gate_index $1: the stash is untouched" 0 test -z "$(git -C "$2" stash list)"
+}
+
+# The case #366 was about: staged "bad", fixed in the tree afterwards. The
+# gate judges the staged copy and refuses; the guard does not fire.
+echo bad >"$GI/a.txt"
+git -C "$GI" add a.txt
+echo fixed >"$GI/a.txt"
+GI_HEAD="$(git -C "$GI" rev-parse HEAD)"
+GI_STAGE="$(git -C "$GI" ls-files --stage)"
+rc=0
+gi_commit "$GI" || rc=$?
+check "gate_index on: a file staged bad and fixed in the tree is refused" 0 \
+    test "$rc/$(git -C "$GI" rev-parse HEAD)" == "1/$GI_HEAD"
+check "gate_index on: the project gate judged the staged copy" 0 \
+    grep -q '^  \[fail\] nobad' "$GI_OUT"
+check "gate_index on: the refusal is the gate's, on the staged tree" 0 \
+    test "$(grep -c 'Quality gate failed at the git boundary on the staged tree' "$GI_OUT")/$(grep -c 'also have unstaged changes' "$GI_OUT")" == 1/0
+check "gate_index on: no working-tree warning" 0 \
+    test "$(grep -c 'judges the working tree' "$GI_OUT")" == 0
+check "gate_index on: the index is untouched" 0 \
+    test "$(git -C "$GI" ls-files --stage)" == "$GI_STAGE"
+check "gate_index on: the working tree is untouched" 0 \
+    test "$(cat "$GI/a.txt")/$(git -C "$GI" show :a.txt)" == "fixed/bad"
+# shellcheck disable=SC2016  # expanded by the inner shell
+check "gate_index on: the gate ran in a checkout under TMPDIR, outside the project" 0 \
+    bash -c '[[ "$(head -n 1 "$1")" == "$2"/gates-index.*/tree ]]' _ "$GI_PROBE" "$(cd "$GI_TMP" && pwd -P)"
+if have_node_linters; then
+    # A real directory of links: the ignore pattern node_modules/ matches
+    # no symlink, so a linked directory would be an untracked file there.
+    check "gate_index on: the project's node_modules is linked into the checkout" 0 \
+        test "$(sed -n 2p "$GI_PROBE" 2>/dev/null)" == "node_modules=dir bin=yes"
+fi
+check "gate_index on: the ignored runtime was carried into the checkout and ran" 0 \
+    test "$(git -C "$GI" ls-files .specify/gates/verify.sh)/$(grep -c '^  \[pass\] probe' "$GI_OUT")" == "/1"
+check "gate_index on: the run's attestation is in the project's log" 0 \
+    test "$(tail -n 1 "$GI/.specify/gates/attestations.jsonl" 2>/dev/null | jq -r '"\(.boundary) \(.exit)"')" == "git 2"
+check "gate_index on: the failed gate's kept output is in the project" 0 \
+    test -s "$GI/.specify/gates/output/nobad.log"
+gi_clean "refusal" "$GI" 1
+
+# The converse: staged good, broken in the tree afterwards. The commit
+# passes and the tree keeps its unstaged change.
+git -C "$GI" reset -q --hard
+echo better >"$GI/a.txt"
+git -C "$GI" add a.txt
+echo bad >"$GI/a.txt"
+rc=0
+gi_commit "$GI" || rc=$?
+check "gate_index on: a file staged good and broken in the tree passes" 0 \
+    test "$rc/$(git -C "$GI" show HEAD:a.txt)" == "0/better"
+check "gate_index on: the unstaged change is still in the tree" 0 \
+    test "$(cat "$GI/a.txt")/$(git -C "$GI" diff --name-only)" == "bad/a.txt"
+check "gate_index on: a passing gate's kept output is removed, as in place" 1 \
+    test -e "$GI/.specify/gates/output/nobad.log"
+gi_clean "pass" "$GI" 1
+
+# The index git hands the hook, for each commit form: the gate commands see
+# exactly what the commit holds.
+for form in plain all path; do
+    git -C "$GI" reset -q --hard
+    echo "$form" >>"$GI/b.txt"
+    echo "$form" >"$GI/c.txt"
+    git -C "$GI" add c.txt
+    case "$form" in
+        plain) args=() want="c.txt " ;;
+        all) args=(-a) want="b.txt c.txt " ;;
+        path) args=(b.txt) want="b.txt " ;;
+    esac
+    rc=0
+    gi_commit "$GI" ${args[@]+"${args[@]}"} || rc=$?
+    check "gate_index on, commit ($form): passes" 0 test "$rc" -eq 0
+    check "gate_index on, commit ($form): the gate sees the commit's files" 0 \
+        test "$(tail -n 1 "$GI_PROBE" 2>/dev/null)" == "$want"
+    check "gate_index on, commit ($form): the commit holds those files" 0 \
+        test "$(git -C "$GI" show --name-only --format= HEAD | sort | tr '\n' ' ')" == "$want"
+done
+gi_clean "commit forms" "$GI" 1
+git -C "$GI" reset -q --hard
+git -C "$GI" clean -qfd -e .specify
+
+# Off, the 0.7.0 refusal stands and names the key.
+gi_policy false
+git -C "$GI" commit -q --no-verify -am "chore: gate_index off" >/dev/null 2>&1
+echo partial >>"$GI/b.txt"
+git -C "$GI" add b.txt
+echo later >>"$GI/b.txt"
+rc=0
+gi_commit "$GI" || rc=$?
+check "gate_index off: a partial commit is refused" 0 \
+    test "$rc/$(grep -c 'also have unstaged changes' "$GI_OUT")" == 1/1
+check "gate_index off: the refusal names git.gate_index" 0 \
+    grep -q 'Or set git.gate_index to true in the policy' "$GI_OUT"
+gi_policy true
+git -C "$GI" add .specify/gates/policy.json
+rc=0
+gi_commit "$GI" || rc=$?
+check "gate_index on: the same partial commit passes" 0 \
+    test "$rc/$(git -C "$GI" diff --name-only)" == "0/b.txt"
+git -C "$GI" reset -q --hard
+
+# From a linked worktree: git hands the hook an absolute GIT_DIR and
+# GIT_INDEX_FILE; the checkout is built from the worktree's index and
+# removed again, and the other registrations stay.
+GIW="$WORKDIR/gate-index-wt"
+git -C "$GI" worktree add -q -b gi-wt "$GIW" >/dev/null 2>&1
+project_runtime "$GIW" "true"
+git -C "$GIW" checkout -q -- .specify/gates/policy.json
+echo bad >"$GIW/a.txt"
+git -C "$GIW" add a.txt
+echo fixed >"$GIW/a.txt"
+rc=0
+gi_commit "$GIW" || rc=$?
+check "gate_index in a linked worktree: staged bad is refused" 0 \
+    test "$rc/$(grep -c '^  \[fail\] nobad' "$GI_OUT")" == 1/1
+check "gate_index in a linked worktree: its index is untouched" 0 \
+    test "$(git -C "$GIW" show :a.txt)/$(cat "$GIW/a.txt")" == "bad/fixed"
+gi_clean "linked worktree" "$GI" 2
+git -C "$GIW" reset -q --hard
+
+# A first commit (unborn branch): every file is staged.
+GIU="$WORKDIR/gate-index-unborn"
+mkdir -p "$GIU"
+git -C "$GIU" init -q -b feat
+git -C "$GIU" config user.email t@example.com
+git -C "$GIU" config user.name tester
+project_runtime "$GIU" "true"
+cp "$GI/.gitignore" "$GI/nobad.sh" "$GI/probe.sh" "$GI/.specify/gates/policy.json" "$GIU/"
+mv "$GIU/policy.json" "$GIU/.specify/gates/policy.json"
+echo good >"$GIU/a.txt"
+UHOOKS="$(git -C "$GIU" rev-parse --git-path hooks)"
+[[ "$UHOOKS" == /* ]] || UHOOKS="$GIU/$UHOOKS"
+mkdir -p "$UHOOKS"
+cp "$GITHOOKS/pre-commit" "$UHOOKS/pre-commit"
+chmod +x "$UHOOKS/pre-commit"
+git -C "$GIU" add -A
+rc=0
+gi_commit "$GIU" || rc=$?
+check "gate_index on an unborn branch: the first commit passes" 0 test "$rc" -eq 0
+check "gate_index on an unborn branch: the gate sees every file staged" 0 \
+    test "$(tail -n 1 "$GI_PROBE" 2>/dev/null)" == ".gitignore .specify/gates/policy.json a.txt nobad.sh probe.sh "
+gi_clean "unborn" "$GIU" 1
+
+# Interrupted: TERM to the hook's process group while a gate runs still
+# removes the checkout and its registration.
+cat >"$GI/slow.sh" <<'SH'
+touch "$GI_SLOW"
+sleep 5
+SH
+GI_SLOW="$WORKDIR/gate-index.slow"
+export GI_SLOW
+printf '{ "hooks": { "verify-quality": { "orchestrator": "none", "severity": "error", "gates": { "slow": { "command": "bash slow.sh", "timeout_s": 60 } } } }, "git": { "block_main_commits": false, "gate_index": true } }' \
+    >"$GI/.specify/gates/policy.json"
+git -C "$GI" add -A
+rm -f "$GI_SLOW"
+(
+    cd "$GI" || exit 1
+    set -m
+    TMPDIR="$GI_TMP" "$GIHOOKS/pre-commit" >/dev/null 2>&1 &
+    hpid=$!
+    for _ in $(seq 1 600); do
+        [[ -e "$GI_SLOW" ]] && break
+        sleep 0.1
+    done
+    kill -TERM -- "-$hpid" 2>/dev/null
+    wait "$hpid"
+) || true
+check "gate_index interrupted: the gate had started" 0 test -e "$GI_SLOW"
+gi_clean "interrupted" "$GI" 2
+git -C "$GI" reset -q --hard
+
+# The linters: a Markdown file staged unformatted and formatted in the
+# tree is refused by prettier, run from the checkout with the project's
+# node_modules; without an install the commit is refused, not skipped.
+if have_node_linters; then
+    printf '{ "hooks": { "prettier": { "include": ["**/*.md"], "orchestrator": "none", "severity": "error" }, "verify-quality": { "orchestrator": "none", "severity": "error" } }, "git": { "block_main_commits": false, "conventional_commits": false, "gate_index": true } }' \
+        >"$GI/.specify/gates/policy.json"
+    printf '# Doc\n\nText.\n' >"$GI/doc.md"
+    git -C "$GI" add -A
+    git -C "$GI" commit -q --no-verify -m "chore: prettier" >/dev/null 2>&1
+    printf '#  Doc\n\n\nText.\n' >"$GI/doc.md"
+    git -C "$GI" add doc.md
+    printf '# Doc\n\nText, formatted.\n' >"$GI/doc.md"
+    rc=0
+    gi_commit "$GI" || rc=$?
+    check "gate_index on: a file staged unformatted and formatted in the tree is refused by prettier" 0 \
+        test "$rc/$(grep -c '^  \[fail\] prettier -- .*doc.md' "$GI_OUT")" == 1/1
+    printf '# Doc\n\nText, formatted.\n' >"$GI/doc.md"
+    git -C "$GI" add doc.md
+    printf '#  Doc\n\n\nbroken.\n' >"$GI/doc.md"
+    rc=0
+    gi_commit "$GI" || rc=$?
+    check "gate_index on: staged formatted, unformatted in the tree: passes" 0 test "$rc" -eq 0
+    gi_clean "prettier" "$GI" 2
+    git -C "$GI" reset -q --hard
+    # PATH without the directories that hold a prettier.
+    GI_PATH=""
+    IFS=: read -r -a _gi_dirs <<<"$PATH"
+    for _d in "${_gi_dirs[@]}"; do
+        [[ -n "$_d" && ! -x "$_d/prettier" ]] && GI_PATH="${GI_PATH:+$GI_PATH:}$_d"
+    done
+    if PATH="$GI_PATH" command -v jq >/dev/null 2>&1 && PATH="$GI_PATH" command -v git >/dev/null 2>&1; then
+        mv "$GI/node_modules" "$GI/node_modules.off"
+        printf '# Doc\n\nMore text.\n' >"$GI/doc.md"
+        git -C "$GI" add doc.md
+        rc=0
+        (cd "$GI" && PATH="$GI_PATH" TMPDIR="$GI_TMP" git commit -q -m probe) >/dev/null 2>"$GI_OUT" || rc=$?
+        check "gate_index on, no install: the commit is refused naming prettier" 0 \
+            test "$rc/$(grep -c '^  \[fail\] prettier -- .*not installed' "$GI_OUT")" == 1/1
+        mv "$GI/node_modules.off" "$GI/node_modules"
+        git -C "$GI" reset -q --hard
+    else
+        echo "SKIP: gate_index no-install case (no jq or git on a PATH without prettier)"
+    fi
+else
+    echo "SKIP: gate_index prettier cases (npm ci has not run)"
+fi
+unset GI_PROBE GI_SLOW
+
+# ===========================================================================
 # Part E3: configurable AI branding (git.ai_branding, issue #52)
 # ===========================================================================
 echo ""
@@ -1386,6 +1660,16 @@ abcheck "branding: a shorter fence inside a longer one does not close it" 0 'cho
 abcheck "branding: a line that starts with a code span opens no fence" 1 'chore: x\n\n```a``` and GPT\n\n```\nmake\n```\n'
 # shellcheck disable=SC2016
 abcheck "branding: an attribution in a fenced block is refused" 1 'chore: x\n\n```\nGenerated with\nCopilot\n```\n'
+# #392: every attribution form is judged inside code: a further verb, a
+# "<Word>-by:" trailer line and a no-reply address naming a term.
+# shellcheck disable=SC2016
+abcheck "standalone Claude: 'drafted by' in a fenced block is refused (#392)" 1 'chore: x\n\n```\nDrafted by Claude.\n```\n'
+# shellcheck disable=SC2016
+abcheck "branding: an indented assisted-by trailer in a fenced block is refused" 1 'chore: x\n\n```\n  Assisted-by: Copilot\n```\n'
+# shellcheck disable=SC2016
+abcheck "branding: a no-reply address in a fenced block is refused" 1 'chore: x\n\n```\nnoreply@anthropic.com\n```\n'
+# shellcheck disable=SC2016
+abcheck "branding: a trailer or address in a fence naming no term passes" 0 'chore: x\n\n```\nSigned-off-by: A <noreply@example.com>\nsupport@openai.com\n```\n'
 abcheck "branding: a term in a link target passes" 0 'chore: x\n\nSee [the client](https://example.com/openai/tunnel).\n'
 abcheck "branding: a term in link text is refused" 1 'chore: x\n\nSee [OpenAI](https://example.com/tunnel).\n'
 abcheck "branding: a term in a bare URL is refused" 1 'chore: x\n\nSee https://example.com/openai/tunnel for it.\n'
@@ -1417,6 +1701,8 @@ printf '%s' '{ "hooks": {}, "git": { "ai_branding": { "allow_phrases": ["Acme Co
     >"$AB/.specify/gates/policy.json"
 abcheck "branding: allow phrases pass" 0 'feat: Acme Copilot add-in\n\nFrom feat/acme-copilot.\n'
 abcheck "branding: bare term elsewhere still refused" 1 'feat: Acme Copilot add-in\n\nWritten with Copilot.\n'
+# shellcheck disable=SC2016
+abcheck "branding: an allow phrase exempts a fenced attribution (#392)" 0 'feat: x\n\n```\nAssisted-by: Acme Copilot\n```\n'
 abcheck "branding: allow phrases ignore case, like the terms (#130)" 0 'feat: acme copilot add-in\n'
 printf '%s' '{ "hooks": {}, "git": { "ai_branding": { "terms": [] } } }' >"$AB/.specify/gates/policy.json"
 abcheck "branding: terms [] disables the term list" 0 'feat: OpenAI client\n'

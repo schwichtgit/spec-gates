@@ -12,6 +12,12 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
 
 ### Upgrading
 
+- One new optional key, `git.gate_index` (default `false`, #378). A 0.7.x
+  runtime refuses a policy that sets it, so upgrade every checkout before
+  turning it on. A policy contract classifies turning it on as
+  strengthening and turning it off over a baseline that has it on as
+  weakening.
+- The canary suite has 21 canaries (new: `index`, #378).
 - **A project with a `mise.toml` or `.mise.toml` at its root now runs the
   tools mise resolves** (#374). With mise installed, the built-in walk
   and the post-edit formatter take shellcheck, and prettier and
@@ -25,6 +31,25 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
 
 ### Added
 
+- **Every pull request installs the package on Ubuntu as a consumer
+  does** (#394). A new CI job builds the zip as the release does,
+  installs it into a fresh project with the latest Spec Kit release
+  (`specify init`, `specify extension add`,
+  `specify integration upgrade`), runs `project.sh` with its canaries,
+  doctor and a commit through the git hooks, and feeds every agent hook its input over a
+  pipe and over a UNIX socket, the Linux and WSL2 case of #348. The
+  check is `tests/linux/e2e.sh`; `tests/linux/Containerfile` runs it
+  locally with podman or docker.
+- **`git.gate_index`: pre-commit can judge the staged tree** (#378). With
+  the key on, `verify.sh --boundary git` runs on a temporary checkout of
+  the index git hands the hook (`git add -p`, `commit -a` and
+  `commit <paths>` alike), outside the project, instead of on the working
+  tree, so a partial commit is judged on what it commits and the 0.7.0
+  staged-and-unstaged refusal (#366) applies only with the key off. The
+  checkout carries the projected runtime and links the project's
+  top-level `node_modules`; project gates and accept blocks run there
+  too. The working tree, index and stash are never touched, and the
+  checkout is removed on every exit.
 - **The walk resolves its tools through mise** (#374). When the project
   root has a `mise.toml` or `.mise.toml` and mise is on PATH, prettier
   and markdownlint-cli2 come from `node_modules/.bin`, then `mise which`,
@@ -38,6 +63,49 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   would install in a `[rec]` (the first gate that runs one would install
   it on its own time); a dry run that fails is a `[rec]` with mise's
   message, never "nothing pending".
+
+### Fixed
+
+- **The canary suite no longer reads the user's global git config**
+  (#403, found downstream). Under a global `core.hooksPath`, the
+  `worktree` and `staged` canaries copied their hook over the user's own
+  global `pre-commit` hook; a global `core.excludesFile` listing
+  `.specify/` stopped the suite at a sandbox seed commit. The sandboxes
+  now run git with `GIT_CONFIG_GLOBAL=/dev/null` and
+  `GIT_CONFIG_NOSYSTEM=1`, and a canary refuses to install a hook
+  outside its sandbox.
+- **A gates call inside an if block counts when its refusal ends the
+  hook** (#404, found downstream). A shared hook that runs gates only
+  where they are installed, its call indented in an `if` block and
+  followed by `|| exit $?`, was reported as not calling gates, and
+  `project.sh` suggested `--wire-manager`, which would run gates
+  twice. An indented call in an if block now counts when it is followed
+  by `|| exit` or run with `exec`, and a hook that calls gates itself
+  counts whatever its manager's configuration says.
+- **README "Upgrade" names the minimum cosign version** (#390, found
+  downstream). The release bundle uses the Sigstore bundle format v0.3,
+  which `cosign verify-blob` reads from cosign 2.4.0 on; an older cosign
+  such as 2.2.1 fails on the bundle before checking anything. The README
+  and the release notes now say so.
+- **The release notes show the upgrade, not only the install** (#391,
+  found downstream). They opened with `specify extension add`, which
+  fails on a repository that already has the extension. The release
+  workflow's notes now add the upgrade steps right after the install
+  lines: remove keeping the configuration, add, `integration upgrade`
+  without `--force` first, and `project.sh`. README "Upgrade" and the
+  notes also say that `specify extension list` reports the vendored copy,
+  while the hooks keep running the projected one until `project.sh` runs:
+  a 0.7.0 install on WSL2 still failed on the old hook's input read.
+- **Attribution inside fenced code is refused again** (#392, found
+  downstream). Since 0.7.0 the branding rules skip code, and the
+  attribution check inside code knew only six verbs, so a fenced
+  "drafted by" line naming the assistant, an assisted-by trailer and a
+  vendor no-reply address passed in commit messages and PR text. The
+  attribution is now judged in the whole text, code included: more verbs
+  (drafted, assisted, co-written, co-authored), any trailer-shaped
+  `<Word>-by:` line and any no-reply address that names a configured term
+  or the standalone product name. A plain term in code still passes, and
+  `git.ai_branding.allow_phrases` exempts all three forms.
 
 ## 0.7.0 — 2026-12-03
 

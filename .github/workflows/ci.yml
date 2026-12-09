@@ -15,6 +15,8 @@ on:
 # container by digest, and every action by commit SHA with its release as a
 # comment. Dependabot (github-actions, weekly) proposes action bumps; the OS
 # labels and the container digest are bumped by hand, as reviewable changes.
+# One deliberate exception: the linux-consumer job installs the latest Spec
+# Kit release, resolved at run time, because consumers install that one.
 jobs:
   gates:
     runs-on: ubuntu-24.04
@@ -126,7 +128,7 @@ jobs:
         run: |
           /bin/bash --version | head -n 1
           fail=0
-          for f in $(git ls-files 'extension/runtime/*.sh' 'extension/runtime/hooks/git/*' 'extension/runtime/hooks/claude/*.sh' 'tests/*.sh' '.github/scripts/*.sh'); do
+          for f in $(git ls-files 'extension/runtime/*.sh' 'extension/runtime/hooks/git/*' 'extension/runtime/hooks/claude/*.sh' 'tests/*.sh' 'tests/linux/*.sh' '.github/scripts/*.sh'); do
             /bin/bash -n "$f" || { echo "::error file=$f::does not parse under /bin/bash 3.2"; fail=1; }
           done
           exit "$fail"
@@ -152,6 +154,50 @@ jobs:
         run: |
           export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
           /bin/bash .specify/gates/canary.sh --only bash,protect,prhook,secret,credential,protected,branding,pr
+
+  # The package installed the way a consumer installs it, on Ubuntu, as a
+  # normal user (the runner account; WSL2 runs hooks as a normal user too):
+  # the zip built as the release builds it, `specify init` with the latest
+  # Spec Kit release, `specify extension add` from the zip, `specify
+  # integration upgrade`, project.sh with its canaries and git probes,
+  # doctor, a commit through the hooks, and every agent hook fed its input
+  # over a pipe and over a UNIX socket. No job above installs the package
+  # or feeds a hook over a socket, which is how the Linux and WSL2 failure
+  # fixed in 0.7.0 (#348) passed CI. Locally: tests/linux/Containerfile
+  # (CONTRIBUTING.md).
+  linux-consumer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+
+      # uv installs the Spec Kit CLI; pinned like every other tool here.
+      - name: Install uv (pinned)
+        run: |
+          pipx install uv==0.13.12
+          pipx environment --value PIPX_BIN_DIR >>"$GITHUB_PATH"
+
+      - name: End-to-end check of the package (latest Spec Kit release)
+        env:
+          E2E_WORK: ${{ runner.temp }}/e2e
+        run: bash tests/linux/e2e.sh
+
+      - name: Upload the logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-consumer-logs
+          path: ${{ runner.temp }}/e2e/logs/
+          retention-days: 14
+          if-no-files-found: warn
 
   # Line coverage of the shipped runtime (#98), measured with bashcov. Report
   # only: the job never fails on the number, and the gates job (untraced) is

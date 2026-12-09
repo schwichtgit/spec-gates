@@ -283,13 +283,42 @@ afterwards passed here and failed the same check in CI. `git add` the
 rest, or stash it (`git stash push --keep-index`), and commit again. A
 partial commit of one file (`git add -p`, `git commit -p`) is exactly
 this case; `git commit -a` and `git commit <paths>` take the tree copy of
-what they commit and are not affected. The index itself is not gated.
-Other differences stay a warning, because an untracked file can still
+what they commit and are not affected. Other differences stay a warning, because an untracked file can still
 fail a clean commit: for tracked changes the commit leaves out (for
 `git commit -a` and `git commit <paths>` too) and untracked files that
 are not ignored, `pre-commit` prints `gates: warning: the gate judges the
 working tree, not this commit: ...` with the counts, and names the paths
 on the lines below it (the first five of each kind, then `and N more`).
+
+**Gating the index (`git.gate_index`, opt-in).** With
+`"git": { "gate_index": true }` the run judges the commit instead of the
+working tree: `pre-commit` writes the tree of the index git hands it
+(`git write-tree` of a copy, so the temporary index of `git commit -a`
+and `git commit <paths>` counts and the real one is never written),
+checks it out into a temporary linked worktree outside the project
+(`mktemp -d`, so under `$TMPDIR`) whose `HEAD` is the current `HEAD`, and
+runs `verify.sh --boundary git` there. A partial commit (`git add -p`) is
+then judged on what it commits, so the refusal above and the working-tree
+warning do not apply. Everything runs in the checkout, including project
+gates, the custom command and spec accept blocks: they judge what is
+committed, as CI does on its fresh checkout. `GATES_GIT_INDEX_FILE` names
+the checkout's index, so `git diff --cached` there lists exactly the
+commit's files. The checkout carries what the commit does not: the
+runtime files under `.specify/gates` that the tree lacks (many projects
+ignore the projected runtime) and the project's top-level
+`node_modules`, one link per entry in a real directory, so the walk and
+project gates find the installed tools; without an install a
+policy-enabled linter fails, as it does in place. Nothing else untracked
+or ignored is there: a nested `node_modules`, a `.venv` or build output
+a gate needs is absent, as in CI before its install step. The run's
+attestation and kept output (`.specify/gates/output/`) are carried back
+into the project, and the checkout and its worktree registration are
+removed on every exit, an interrupt included. The working tree, the index
+and the stash are never touched. The `hooks.local.d/pre-commit` rules
+still run in the project. Submodule contents are not checked out, and
+checkout filters (Git LFS smudge, for example) run as in any checkout.
+The added cost is the checkout itself: about 0.6 seconds per commit on
+the spec-gates repository (223 files), against a 30-second walk.
 `commit-msg` enforces Conventional Commits and refuses
 AI-isms, emoji (anywhere in the message, not only the subject; comment
 lines and the scissors section are dropped first), AI branding and
@@ -421,11 +450,16 @@ whole command (optionally behind `exec` and `bash`/`sh`, its path led by
 `./`, `$(...)/` or `$VAR/`), with plain arguments, an optional
 `|| exit`, and at most a trailing comment. `|| true`, `&`, a pipe, `;`, a
 leading `true ||`, `echo` or `:`, or a call inside a shell comment does
-not count; neither does an indented line, which sits in a block. In a
-script git runs directly (not husky, which runs its scripts under
-`sh -e`), the call must also end the script on failure: under `set -e`,
-behind `exec`, followed by `|| exit`, or as the last command. Only the
-configuration of the manager that runs the hook is read, and only where
+not count. An indented line sits in a block and counts only inside an
+`if` block (not a loop, `case` or function), behind `exec` or followed by
+`|| exit`, as in a shared hook that runs gates only where it is
+installed: its refusal then ends the script. In a script git runs
+directly (not husky, which runs its scripts under `sh -e`), the call must
+also end the script on failure: under `set -e`, behind `exec`, followed
+by `|| exit`, or as the last command. A hook git runs that calls gates
+itself in such a form runs gates whatever its manager's configuration
+says. Otherwise only the configuration of the manager that runs the hook
+is read, and only where
 it runs the call-through for that hook: in lefthook, a job under the
 hook's own key without `skip:`/`only:`, not named (by tag or name) in the
 hook's `exclude_tags:`, whose `run:` is the call in that form; in the
@@ -1073,7 +1107,10 @@ snapshot and the lines never count as a block's writes.
 
 **Canaries.** `canary.sh` (projected next to `verify.sh`) plants known
 violations in `mktemp` sandboxes and requires the real entrypoints to
-reject them, 20 probes in all:
+reject them, 20 probes in all. The sandboxes ignore the user's global
+and system git config (`GIT_CONFIG_GLOBAL=/dev/null`,
+`GIT_CONFIG_NOSYSTEM=1`), and a canary never installs a hook outside its
+sandbox:
 
 - the format, markdown and shell probes run through `verify.sh` itself;
   when the tool is missing but the policy enables it, the probe fails as
@@ -1107,6 +1144,10 @@ reject them, 20 probes in all:
 - `staged` stages a file, changes it in the working tree and commits:
   the pre-commit hook must refuse, since the gate would judge the tree
   copy while the commit takes the staged one;
+- `index` does the same with `git.gate_index` on: a Markdown file staged
+  unformatted and formatted in the tree afterwards must be refused by the
+  prettier gate run on the staged tree, not by the refusal above (skipped
+  when prettier is not installed, a gap when the policy enables it);
 - `spec`, `errexit` and `contract` are described with their gates below.
 
 Hooks run by path, as Claude Code runs them, so their shebang picks the

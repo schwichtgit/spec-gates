@@ -1247,6 +1247,24 @@ run_doctor "$GPD" >/dev/null
 has "a call-through under set -e passes (static)" "$GPD" "[ok]  commit-msg (static)"
 CLAUDE_PROJECT_DIR="$GPD" bash "$GPD/.specify/gates/doctor.sh" --probe-git >"$GPD/out.txt" 2>&1 || true
 has "--probe-git: a refusal that reaches git passes" "$GPD" "[ok]  commit-msg probe: the hook git runs reaches the gates commit-msg hook, and its refusal reaches git"
+# A shared hook guards the call in an if block (#404): followed by
+# || exit, its refusal ends the script, so the later command cannot
+# replace it; without the exit it can.
+# shellcheck disable=SC2016  # the hook bodies are written literally
+printf '#!/bin/sh\nif [ -f .specify/gates/hooks/commit-msg ]; then\n    bash .specify/gates/hooks/commit-msg "$@" || exit $?\nfi\necho done\n' >"$GPD/.git/hooks/commit-msg"
+run_doctor "$GPD" >/dev/null
+has "a guarded call followed by || exit in an if block passes (static)" "$GPD" "[ok]  commit-msg (static)"
+has "a guarded call is reported as delegating" "$GPD" "[ok]  commit-msg installed, executable, delegates to the gates runtime"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nif [ -f .specify/gates/hooks/commit-msg ]; then\n    bash .specify/gates/hooks/commit-msg "$@"\nfi\necho done\n' >"$GPD/.git/hooks/commit-msg"
+run_doctor "$GPD" >/dev/null
+has "a guarded call without the exit fails (static)" "$GPD" "[MISSING] commit-msg (static): git runs .git/hooks/commit-msg, owned by another tool, and it calls .specify/gates/hooks/commit-msg as \`    bash .specify/gates/hooks/commit-msg \"\$@\"\` inside a block"
+# An if block piped or sent to the background runs in a subshell: its
+# exit ends only that subshell.
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nif [ -f .specify/gates/hooks/commit-msg ]; then\n    bash .specify/gates/hooks/commit-msg "$@" || exit $?\nfi | tee hook.log\necho done\n' >"$GPD/.git/hooks/commit-msg"
+run_doctor "$GPD" >/dev/null
+has "a guarded call in a piped if block fails (static)" "$GPD" "[MISSING] commit-msg (static)"
 # husky layout: generated shims in .husky/_, the call-through in .husky/<hook>.
 mkdir -p "$GPD/.husky/_"
 printf '#!/bin/sh\ntouch ran.txt\nexit 1\n' >"$GPD/.husky/_/commit-msg"
@@ -1356,6 +1374,21 @@ has "lefthook: a job excluded by tag fails" "$GMW" "or the hook's exclude_tags: 
 printf "pre-commit:\n  exclude_tags: [lint]\n  commands:\n    spec-gates:\n      tags: [gates]\n      run: \"bash .specify/gates/hooks/pre-commit # {files}\"\n      files: echo lefthook.yml\n$lh_ok" >"$GMW/lefthook.yml"
 run_doctor "$GMW" >/dev/null
 has "lefthook: exclude_tags naming another tag passes" "$GMW" "[ok]  pre-commit (static)"
+# The hook git runs calls gates itself in a guarded if block, then runs
+# lefthook (#404): wired, whatever lefthook.yml says.
+# shellcheck disable=SC2059
+printf "pre-commit:\n  commands:\n    lint:\n      run: echo user-lint\n$lh_ok" >"$GMW/lefthook.yml"
+# shellcheck disable=SC2016  # the hook body is written literally
+printf '#!/bin/sh\nif [ -f .specify/gates/hooks/pre-commit ]; then\n    bash .specify/gates/hooks/pre-commit "$@" || exit $?\nfi\nlefthook run pre-commit "$@"\n' >"$GMW/.git/hooks/pre-commit"
+run_doctor "$GMW" >/dev/null
+has "lefthook: a hook that calls gates itself in an if block passes" "$GMW" "[ok]  pre-commit (static)"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nif [ -f .specify/gates/hooks/pre-commit ]; then\n    bash .specify/gates/hooks/pre-commit "$@"\nfi\nlefthook run pre-commit "$@"\n' >"$GMW/.git/hooks/pre-commit"
+run_doctor "$GMW" >/dev/null
+has "lefthook: the same call without the exit fails, naming the call" "$GMW" "[MISSING] pre-commit (static): git runs .git/hooks/pre-commit, owned by lefthook, and it calls .specify/gates/hooks/pre-commit as"
+printf '#!/bin/sh\n# lefthook generated\ntouch ran.txt\n' >"$GMW/.git/hooks/pre-commit"
+# shellcheck disable=SC2059
+printf "pre-commit:\n  commands:\n    spec-gates:\n      run: \"bash .specify/gates/hooks/pre-commit # {files}\"\n      files: echo lefthook.yml\n$lh_ok" >"$GMW/lefthook.yml"
 # Wired in the config, but `lefthook install` never ran: no gates check
 # runs on commit, so doctor fails and names the command.
 rm -f "$GMW/.git/hooks/pre-commit"
