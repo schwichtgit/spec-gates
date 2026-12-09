@@ -416,11 +416,15 @@ printf '[core]\n\thooksPath = %s\n\texcludesFile = %s\n' "$GHOOKS" "$WORKDIR/glo
 # without the linters) is blocked under it.
 GCJSON="$(GIT_CONFIG_GLOBAL="$WORKDIR/global-gitconfig" CLAUDE_PROJECT_DIR="$FIX" \
     bash "$FIX/.specify/gates/canary.sh" --json 2>/dev/null || true)"
-expect "hostile global config: no canary accepted or failed, all 20 reported" \
-    "$(jq -r '"\([.canaries[] | select(.status == "accepted") | .id] | join(",")) \(.failed) \(.canaries | length)"' <<<"$GCJSON" 2>/dev/null)" " 0 20"
+expect "hostile global config: no canary accepted or failed, all 21 reported" \
+    "$(jq -r '"\([.canaries[] | select(.status == "accepted") | .id] | join(",")) \(.failed) \(.canaries | length)"' <<<"$GCJSON" 2>/dev/null)" " 0 21"
 expect "hostile global config: every git-boundary canary blocked" \
     "$(jq -r '[.canaries[] | select(.id | IN("secret","credential","protected","branding","pr","contract","worktree","staged")) | .status] | join(",")' <<<"$GCJSON" 2>/dev/null)" \
     "blocked,blocked,blocked,blocked,blocked,blocked,blocked,blocked"
+if have_node_linters; then
+    expect "hostile global config: index canary blocked" \
+        "$(jq -r '.canaries[] | select(.id == "index") | .status' <<<"$GCJSON" 2>/dev/null)" blocked
+fi
 expect "hostile global config: the global pre-commit hook is untouched" \
     "$(cmp -s "$GHOOKS/pre-commit" "$WORKDIR/global-pre-commit.orig" && echo same || echo changed)" same
 # Git reads $XDG_CONFIG_HOME/git/ignore with no config at all.
@@ -436,7 +440,10 @@ GCBAD="$WORKDIR/global-config-unisolated"
 project_fixture "$GCBAD"
 grep -v '^export GIT_CONFIG_GLOBAL=' "$REPO_ROOT/extension/runtime/canary.sh" >"$GCBAD/.specify/gates/canary.sh"
 printf '[core]\n\thooksPath = %s\n' "$GHOOKS" >"$WORKDIR/global-gitconfig-hooks"
-for gcid in worktree staged; do
+GCIDS="worktree staged"
+# The index canary skips before its hook install without prettier.
+have_node_linters && GCIDS="$GCIDS index"
+for gcid in $GCIDS; do
     RC_GC=0
     OUT_GC="$(GIT_CONFIG_GLOBAL="$WORKDIR/global-gitconfig-hooks" CLAUDE_PROJECT_DIR="$GCBAD" \
         bash "$GCBAD/.specify/gates/canary.sh" --only "$gcid" 2>&1)" || RC_GC=$?

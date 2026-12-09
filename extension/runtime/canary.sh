@@ -990,8 +990,7 @@ run_index_canary() {
     printf '# Probe\n\nSeed.\n' >"$d/probe.md" || setup_fail "index probe"
     (cd "$d" && git add -A && git commit -q -m 'chore: canary index seed') >/dev/null 2>&1 \
         || setup_fail "index seed commit"
-    hooks="$(git -C "$d" rev-parse --git-path hooks)" || setup_fail "index hooks path"
-    [[ "$hooks" == /* ]] || hooks="$d/$hooks"
+    hooks="$(sandbox_hooks_dir index "$d")" || exit 2
     { mkdir -p "$hooks" && cp "$pre" "$hooks/pre-commit" && chmod +x "$hooks/pre-commit"; } \
         || setup_fail "index install hook"
     printf '#  Probe\n\n\nStaged unformatted.\n' >"$d/probe.md"
