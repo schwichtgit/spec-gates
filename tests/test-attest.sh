@@ -566,7 +566,10 @@ rm -f "$MZ/calls" "$MZ/ran"
 expect "mise.toml: shellcheck is the one mise resolves, held to the mise pin" \
     "$(mise_gate "$DMZ")" "$MZ/tools/shellcheck|0.9.0|0.9.0|pass|"
 expect "mise is asked from the project root" "$(grep -c "^$DMZP which shellcheck\$" "$MZ/calls" || true)" 1
-expect "the shellcheck mise resolves is the one that checks the files" "$(grep -c " a.sh\$" "$MZ/ran" || true)" 1
+# The fixture is no git repository, so the walk lists files in directory
+# order: a.sh is one argument among the projected runtime's scripts, last
+# on macOS but anywhere on Linux.
+expect "the shellcheck mise resolves is the one that checks the files" "$(grep -cE " a\.sh( |\$)" "$MZ/ran" || true)" 1
 printf '[tools]\nshellcheck = "0.8.0"\n' >"$DMZ/mise.toml"
 expect "a drift from the mise pin fails parity and names mise install" \
     "$(mise_gate "$DMZ")" "$MZ/tools/shellcheck|0.9.0|0.8.0|fail|shellcheck: resolved 0.9.0, pinned 0.8.0 (install the pinned version: mise install)"
