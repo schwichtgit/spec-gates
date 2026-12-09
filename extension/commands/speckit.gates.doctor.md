@@ -47,7 +47,9 @@ nothing is checked.
      run the gates until it is fixed), and the linters are not listed.
    - **Policy-enabled linters**: each linter the policy turns on must
      resolve (`node_modules/.bin`, then PATH; shellcheck from PATH first,
-     the npm wrapper in `node_modules` only without one). A missing one is an
+     the npm wrapper in `node_modules` only without one). With a
+     `mise.toml` or `.mise.toml` at the root and mise installed, mise is
+     asked (`mise which`) before PATH, and for shellcheck first. A missing one is an
      enforcement gap, so it fails. A deprecated field that no gate reads
      (`on_missing_runner`, `on_missing_tests`) gets a `[rec]` line to remove
      it; it does not fail.
@@ -132,7 +134,11 @@ nothing is checked.
      `prose-only`; a malformed marker, or one outside `## Core Principles`,
      fails naming the line; a constitution without that section is
      reported as declaring no principles.
-   - **Recommended**: `node`, `shfmt`, `task`. Never fail the check.
+   - **Recommended**: `node`, `shfmt`, `task`. With a root mise config:
+     mise itself (a `[rec]` when it is not installed and the gates fall
+     back to PATH), pending installs (`mise install --dry-run`, a `[rec]`
+     naming each) or a dry run that fails (a `[rec]` with mise's message).
+     Never fail the check.
 
 2. **Validate the policy** if doctor did not already flag it:
    `bash .specify/gates/lib/policy.sh validate .specify/gates/policy.json`.

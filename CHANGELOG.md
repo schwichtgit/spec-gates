@@ -18,6 +18,16 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   strengthening and turning it off over a baseline that has it on as
   weakening.
 - The canary suite has 21 canaries (new: `index`, #378).
+- **A project with a `mise.toml` or `.mise.toml` at its root now runs the
+  tools mise resolves** (#374). With mise installed, the built-in walk
+  and the post-edit formatter take shellcheck, and prettier and
+  markdownlint-cli2 when `node_modules/.bin` has no copy, from
+  `mise which`, and run the npm tools on the node mise resolves, at every
+  boundary. A shell whose PATH held another version than the mise pin
+  used to fail the parity gate; it now passes. A tool mise does not
+  answer for resolves as before. No policy key is added; a project that
+  ran the walk under `mise exec --` in a custom command can return to the
+  built-in walk.
 
 ### Added
 
@@ -40,6 +50,19 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   top-level `node_modules`; project gates and accept blocks run there
   too. The working tree, index and stash are never touched, and the
   checkout is removed on every exit.
+- **The walk resolves its tools through mise** (#374). When the project
+  root has a `mise.toml` or `.mise.toml` and mise is on PATH, prettier
+  and markdownlint-cli2 come from `node_modules/.bin`, then `mise which`,
+  then PATH, run with mise's node first on PATH; shellcheck comes from
+  `mise which` first. The parity gate compares the tool with its pin as
+  before and names `mise install` for a drift from a mise pin. Doctor
+  reports a mise config without mise installed as a `[rec]`: the gates
+  then fall back to PATH.
+- **Doctor names pending mise installs** (#377). With a root mise config,
+  doctor runs `mise install --dry-run` and lists each `tool@version` it
+  would install in a `[rec]` (the first gate that runs one would install
+  it on its own time); a dry run that fails is a `[rec]` with mise's
+  message, never "nothing pending".
 
 ### Fixed
 

@@ -383,7 +383,10 @@ its enforcement frontmatter — one registry, two consumers.
   `mise.toml` (`[tools]` `shellcheck = "0.11.0"`, or the version
   `mise.lock` locks) or `.tool-versions` (`shellcheck 0.11.0`) and install
   that one everywhere — the parity gate reads it and fails any boundary
-  that drifts, or two sources that pin different versions. The CI
+  that drifts, or two sources that pin different versions. With a
+  `mise.toml` or `.mise.toml` at the root and mise installed, the gates
+  run the shellcheck (and node) mise resolves, whatever the shell's PATH
+  holds; doctor names tools mise has yet to install. The CI
   templates install exactly that version, checksum-verified, with
   `bash .specify/gates/install-shellcheck.sh` (Linux and macOS, x86_64
   and aarch64); for a version spec-gates ships no checksums for, run it
