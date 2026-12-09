@@ -20,6 +20,14 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
   now run git with `GIT_CONFIG_GLOBAL=/dev/null` and
   `GIT_CONFIG_NOSYSTEM=1`, and a canary refuses to install a hook
   outside its sandbox.
+- **A gates call inside an if block counts when its refusal ends the
+  hook** (#404, found downstream). A shared hook that runs gates only
+  where they are installed, its call indented in an `if` block and
+  followed by `|| exit $?`, was reported as not calling gates, and
+  `project.sh` suggested `--wire-manager`, which would run gates
+  twice. An indented call in an if block now counts when it is followed
+  by `|| exit` or run with `exec`, and a hook that calls gates itself
+  counts whatever its manager's configuration says.
 
 ## 0.7.0 — 2026-12-03
 
