@@ -8,6 +8,39 @@ never touches `.specify/gates/policy.json`. New policy keys take the
 defaults stated here until you set them. Releases before 0.3.3 are
 described in their [GitHub release notes](https://github.com/schwichtgit/spec-gates/releases).
 
+## 0.7.1 — 2026-12-08
+
+### Upgrading
+
+- Upgrade as for 0.7.0 (README "Upgrade"): on a repository that has the
+  extension, `specify extension remove gates --keep-config --force`, then
+  `specify extension add`, `specify integration upgrade` without
+  `--force` first, and `project.sh`. 0.7.1 changes no policy key and no
+  canary count.
+- If you use a global `core.hooksPath` and ran `project.sh` or
+  `doctor --canary` with 0.7.0, check your global `pre-commit` hook: the
+  0.7.0 canary suite could replace it with the spec-gates stub (#403).
+  Restore it from your own copy; 0.7.1 never writes outside its sandboxes.
+
+### Fixed
+
+- **The canary suite no longer reads the user's global git config**
+  (#403, found downstream). Under a global `core.hooksPath`, the
+  `worktree` and `staged` canaries copied their hook over the user's own
+  global `pre-commit` hook; a global `core.excludesFile` listing
+  `.specify/` stopped the suite at a sandbox seed commit. The sandboxes
+  now run git with `GIT_CONFIG_GLOBAL=/dev/null` and
+  `GIT_CONFIG_NOSYSTEM=1`, and a canary refuses to install a hook
+  outside its sandbox.
+- **A gates call inside an if block counts when its refusal ends the
+  hook** (#404, found downstream). A shared hook that runs gates only
+  where they are installed, its call indented in an `if` block and
+  followed by `|| exit $?`, was reported as not calling gates, and
+  `project.sh` suggested `--wire-manager`, which would run gates
+  twice. An indented call in an if block now counts when it is followed
+  by `|| exit` or run with `exec`, and a hook that calls gates itself
+  counts whatever its manager's configuration says.
+
 ## 0.7.0 — 2026-12-03
 
 ### Upgrading
