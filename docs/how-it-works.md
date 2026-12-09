@@ -2,7 +2,7 @@
 
 spec-gates turns a project's quality rules into checks that fail closed
 wherever code can change: while an agent works, when work is committed, and
-in CI. One policy file (`.specify/gates/policy.json`) drives all three, one
+in CI. One policy file (`.specify/gates/policy.json`) drives every one, one
 entrypoint (`verify.sh`) runs the quality gate at each, and the runtime is
 copied into the repository so it works for every clone and offline in CI.
 
@@ -13,7 +13,7 @@ copied into the repository so it works for every clone and offline in CI.
                                        └──► attestation record (evidence)
 ```
 
-The sections below follow that path: the three boundaries, the shared
+The sections below follow that path: the boundaries, the shared
 entrypoint, the evidence that proves enforcement still works, the spec,
 policy and constitution contracts, and how the runtime gets into a project
 and stays current.

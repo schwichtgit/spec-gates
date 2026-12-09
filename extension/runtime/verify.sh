@@ -2,8 +2,8 @@
 # shellcheck shell=bash
 set -euo pipefail
 
-# spec-gates: single verify entrypoint, invoked identically at all three
-# enforcement boundaries.
+# spec-gates: single verify entrypoint, invoked identically at every
+# enforcement boundary.
 #
 #   Agent boundary : Claude Code Stop hook (verify-quality.sh delegates here)
 #   Git boundary   : .git/hooks/pre-commit
