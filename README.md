@@ -478,6 +478,14 @@ bash .specify/extensions/gates/runtime/project.sh --dry-run
 bash .specify/extensions/gates/runtime/project.sh
 ```
 
+Steps 3 and 4 update only the vendored copy in
+`.specify/extensions/gates/`, which is what `specify extension list`
+reports. The agent and git hooks keep running the projected copy until
+step 5: after it, `.specify/gates/.runtime-version` names the new release.
+A hook error that names a line of the old release means step 5 has not
+run in this checkout; run it from a terminal, since the agent's commands
+go through that hook.
+
 `specify extension add --from` checks neither the checksum nor the
 signature, and it downloads the zip itself, so steps 2 and 4 are what tie
 the installed files to a verified release. Step 3 is two commands, not
@@ -532,6 +540,12 @@ item with that stage) and calls `.specify/gates/hooks/pre-merge-commit`,
 which a 0.3.x runtime lacks, so merge commits fail until you remove that
 entry too; the hook the tool generated for it then runs nothing, or
 remove it with the same `rm`.
+
+**cosign version.** The release bundle uses the Sigstore bundle format
+v0.3, which `cosign verify-blob` reads from cosign 2.4.0 on (its release
+notes: "Add new bundle support to `verify-blob`"). An older cosign, such
+as 2.2.1, fails on the bundle before checking anything, so the failure
+says nothing about the release: upgrade cosign, or use the path below.
 
 **No cosign on this machine** (a locked-down workstation, say): the
 checksum check is still required, and the signature can be checked
