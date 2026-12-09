@@ -122,3 +122,17 @@ the hooks execute under macOS `/bin/bash`.
   the `task` orchestrator when a Taskfile has top-level `lint` and `test`
   targets (grep and yq paths), and exit 2/3/4 for usage errors, a missing
   template, and a result that fails validation.
+
+Not run by `tests/run.sh`:
+
+- `linux/e2e.sh` — the package installed as a consumer installs it, run
+  by the `linux-consumer` CI job on Ubuntu: the zip built by
+  `.github/scripts/build-package.sh` (the release's build), `specify init`
+  with the latest Spec Kit release, `specify extension add` from the zip
+  on loopback http, `specify integration upgrade`, `project.sh` (every
+  canary blocked, the three git probes answered), doctor, every agent
+  hook fed its input over a pipe and over a UNIX socket
+  (`linux/sockprobe.py`), and a commit through the git hooks. It needs
+  network access (uv, npm, the shellcheck download) and writes only under
+  its work directory. Locally: `linux/Containerfile`, see
+  `CONTRIBUTING.md`.

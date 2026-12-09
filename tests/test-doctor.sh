@@ -1247,6 +1247,24 @@ run_doctor "$GPD" >/dev/null
 has "a call-through under set -e passes (static)" "$GPD" "[ok]  commit-msg (static)"
 CLAUDE_PROJECT_DIR="$GPD" bash "$GPD/.specify/gates/doctor.sh" --probe-git >"$GPD/out.txt" 2>&1 || true
 has "--probe-git: a refusal that reaches git passes" "$GPD" "[ok]  commit-msg probe: the hook git runs reaches the gates commit-msg hook, and its refusal reaches git"
+# A shared hook guards the call in an if block (#404): followed by
+# || exit, its refusal ends the script, so the later command cannot
+# replace it; without the exit it can.
+# shellcheck disable=SC2016  # the hook bodies are written literally
+printf '#!/bin/sh\nif [ -f .specify/gates/hooks/commit-msg ]; then\n    bash .specify/gates/hooks/commit-msg "$@" || exit $?\nfi\necho done\n' >"$GPD/.git/hooks/commit-msg"
+run_doctor "$GPD" >/dev/null
+has "a guarded call followed by || exit in an if block passes (static)" "$GPD" "[ok]  commit-msg (static)"
+has "a guarded call is reported as delegating" "$GPD" "[ok]  commit-msg installed, executable, delegates to the gates runtime"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nif [ -f .specify/gates/hooks/commit-msg ]; then\n    bash .specify/gates/hooks/commit-msg "$@"\nfi\necho done\n' >"$GPD/.git/hooks/commit-msg"
+run_doctor "$GPD" >/dev/null
+has "a guarded call without the exit fails (static)" "$GPD" "[MISSING] commit-msg (static): git runs .git/hooks/commit-msg, owned by another tool, and it calls .specify/gates/hooks/commit-msg as \`    bash .specify/gates/hooks/commit-msg \"\$@\"\` inside a block"
+# An if block piped or sent to the background runs in a subshell: its
+# exit ends only that subshell.
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nif [ -f .specify/gates/hooks/commit-msg ]; then\n    bash .specify/gates/hooks/commit-msg "$@" || exit $?\nfi | tee hook.log\necho done\n' >"$GPD/.git/hooks/commit-msg"
+run_doctor "$GPD" >/dev/null
+has "a guarded call in a piped if block fails (static)" "$GPD" "[MISSING] commit-msg (static)"
 # husky layout: generated shims in .husky/_, the call-through in .husky/<hook>.
 mkdir -p "$GPD/.husky/_"
 printf '#!/bin/sh\ntouch ran.txt\nexit 1\n' >"$GPD/.husky/_/commit-msg"
@@ -1356,6 +1374,21 @@ has "lefthook: a job excluded by tag fails" "$GMW" "or the hook's exclude_tags: 
 printf "pre-commit:\n  exclude_tags: [lint]\n  commands:\n    spec-gates:\n      tags: [gates]\n      run: \"bash .specify/gates/hooks/pre-commit # {files}\"\n      files: echo lefthook.yml\n$lh_ok" >"$GMW/lefthook.yml"
 run_doctor "$GMW" >/dev/null
 has "lefthook: exclude_tags naming another tag passes" "$GMW" "[ok]  pre-commit (static)"
+# The hook git runs calls gates itself in a guarded if block, then runs
+# lefthook (#404): wired, whatever lefthook.yml says.
+# shellcheck disable=SC2059
+printf "pre-commit:\n  commands:\n    lint:\n      run: echo user-lint\n$lh_ok" >"$GMW/lefthook.yml"
+# shellcheck disable=SC2016  # the hook body is written literally
+printf '#!/bin/sh\nif [ -f .specify/gates/hooks/pre-commit ]; then\n    bash .specify/gates/hooks/pre-commit "$@" || exit $?\nfi\nlefthook run pre-commit "$@"\n' >"$GMW/.git/hooks/pre-commit"
+run_doctor "$GMW" >/dev/null
+has "lefthook: a hook that calls gates itself in an if block passes" "$GMW" "[ok]  pre-commit (static)"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nif [ -f .specify/gates/hooks/pre-commit ]; then\n    bash .specify/gates/hooks/pre-commit "$@"\nfi\nlefthook run pre-commit "$@"\n' >"$GMW/.git/hooks/pre-commit"
+run_doctor "$GMW" >/dev/null
+has "lefthook: the same call without the exit fails, naming the call" "$GMW" "[MISSING] pre-commit (static): git runs .git/hooks/pre-commit, owned by lefthook, and it calls .specify/gates/hooks/pre-commit as"
+printf '#!/bin/sh\n# lefthook generated\ntouch ran.txt\n' >"$GMW/.git/hooks/pre-commit"
+# shellcheck disable=SC2059
+printf "pre-commit:\n  commands:\n    spec-gates:\n      run: \"bash .specify/gates/hooks/pre-commit # {files}\"\n      files: echo lefthook.yml\n$lh_ok" >"$GMW/lefthook.yml"
 # Wired in the config, but `lefthook install` never ran: no gates check
 # runs on commit, so doctor fails and names the command.
 rm -f "$GMW/.git/hooks/pre-commit"
@@ -1689,13 +1722,61 @@ if command -v shellcheck >/dev/null 2>&1; then
     printf 'shellcheck 0.0.1\n' >"$DPS/.tool-versions"
     run_doctor "$DPS" >/dev/null
     has "an enabled linter on PATH differs from the pin: a [rec]" "$DPS" \
-        "but the project pins 0.0.1 — the git hooks use this shell's PATH, so the parity gate fails the next commit"
+        "but the project pins 0.0.1 — the git hooks resolve it the same way, so the parity gate fails the next commit"
     rm -f "$DPS/.tool-versions"
     run_doctor "$DPS" >/dev/null
     lacks "no pin: no [rec]" "$DPS" "resolves to"
 else
     echo "SKIP: linter pin check (no shellcheck on PATH)"
 fi
+
+echo ""
+echo "=== tool manager: mise absent, pending installs (feature 009) ==="
+# A fake mise (tests/lib/fixture.sh) reports what a test puts in its
+# pending and fail files; doctor_path builds a PATH without any mise.
+DMI="$WORKDIR/toolmgr-doctor"
+project "$DMI" '{ "hooks": { "shellcheck": {"include":["**/*.sh"],"orchestrator":"none","severity":"error"} } }' no
+printf 'echo hi\n' >"$DMI/a.sh"
+DMIP="$(cd "$DMI" && pwd -P)"
+MDF="$WORKDIR/toolmgr-fake"
+MDB="$(fx_fake_mise "$MDF")"
+doctor_path "$WORKDIR/path-nomise"
+mise_doctor() { # <PATH> -> exit code; output in $DMI/out.txt
+    local rc=0
+    PATH="$1" CLAUDE_PROJECT_DIR="$DMI" bash "$DMI/.specify/gates/doctor.sh" >"$DMI/out.txt" 2>&1 || rc=$?
+    echo "$rc"
+}
+RC_NOCFG="$(mise_doctor "$MDB:$WORKDIR/path-nomise")"
+lacks "no mise config: doctor says nothing about mise" "$DMI" "mise"
+expect "no mise config: mise is never called" "$([[ -f "$MDF/calls" ]] && echo called || echo none)" none
+printf '[tools]\nshellcheck = "0.9.0"\n' >"$DMI/mise.toml"
+expect "mise config without mise: the exit code is unchanged" "$(mise_doctor "$WORKDIR/path-nomise")" "$RC_NOCFG"
+has "mise config without mise: a [rec] names the PATH fallback" "$DMI" \
+    "  [rec] mise.toml declares the project's toolchain, but mise is not installed: the gates resolve prettier, markdownlint-cli2, shellcheck and node from node_modules/.bin and PATH instead"
+has "a missing tool the mise config declares: the install step is mise install" "$DMI" \
+    "[MISSING] shellcheck (shellcheck) — enabled in policy but not installed; the gate fails at git and ci, and is skipped at agent (install it: mise install)"
+printf 'shellcheck@0.9.0\nnode@22.1.0\n' >"$MDF/pending"
+expect "pending installs: the exit code is unchanged" "$(mise_doctor "$MDB:$WORKDIR/path-nomise")" "$RC_NOCFG"
+has "pending installs: a [rec] names each and mise install" "$DMI" \
+    "  [rec] mise has pending installs (shellcheck@0.9.0, node@22.1.0): the first gate that runs one installs it on the spot, and the time counts against the gate or accept block — run mise install"
+expect "the dry run is asked from the project root" \
+    "$(grep -c "^$DMIP install --dry-run\$" "$MDF/calls" || true)" 1
+rm -f "$MDF/pending"
+mise_doctor "$MDB:$WORKDIR/path-nomise" >/dev/null
+has "nothing pending: an [ok] line for mise" "$DMI" "  [ok]  mise (mise.toml resolves the gates' tools; nothing pending to install)"
+lacks "no node on PATH, none from mise: a [rec] for node" "$DMI" "  [ok]  node"
+printf '#!/bin/sh\necho v22.1.0\n' >"$MDF/tools/node"
+chmod +x "$MDF/tools/node"
+mise_doctor "$MDB:$WORKDIR/path-nomise" >/dev/null
+has "no node on PATH, mise resolves one: node is ok" "$DMI" "  [ok]  node (to install pinned linters via npm ci)"
+rm -f "$MDF/tools/node"
+printf 'mise ERROR Config files in %s/mise.toml are not trusted.\n' "$DMIP" >"$MDF/fail"
+mise_doctor "$MDB:$WORKDIR/path-nomise" >/dev/null
+has "a failed dry run: a [rec] with mise's message" "$DMI" \
+    "  [rec] mise could not check for pending installs: mise ERROR Config files in $DMIP/mise.toml are not trusted."
+lacks "a failed dry run is not read as nothing pending" "$DMI" "nothing pending to install"
+rm -f "$MDF/fail"
+fx_cleanup "$DMI"
 
 echo ""
 [[ "$SKIPPED" -gt 0 ]] && echo "$SKIPPED healthy-fixture case(s) skipped: this host lacks tools doctor requires."

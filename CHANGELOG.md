@@ -10,8 +10,141 @@ described in their [GitHub release notes](https://github.com/schwichtgit/spec-ga
 
 ## [Unreleased]
 
+### Upgrading
+
+- One new optional key, `git.gate_index` (default `false`, #378). A 0.7.x
+  runtime refuses a policy that sets it, so upgrade every checkout before
+  turning it on. A policy contract classifies turning it on as
+  strengthening and turning it off over a baseline that has it on as
+  weakening.
+- The canary suite has 21 canaries (new: `index`, #378).
+- **A project with a `mise.toml` or `.mise.toml` at its root now runs the
+  tools mise resolves** (#374). With mise installed, the built-in walk
+  and the post-edit formatter take shellcheck, and prettier and
+  markdownlint-cli2 when `node_modules/.bin` has no copy, from
+  `mise which`, and run the npm tools on the node mise resolves, at every
+  boundary. A shell whose PATH held another version than the mise pin
+  used to fail the parity gate; it now passes. A tool mise does not
+  answer for resolves as before. No policy key is added; a project that
+  ran the walk under `mise exec --` in a custom command can return to the
+  built-in walk.
+- A container bind mount of a key file asks again, read-only included
+  (`docker run -v ~/k.pem:/k:ro`), and a mount of `~/.ssh`, `~/.gnupg`,
+  `~/.aws` or `~/.gcloud` (or a path in one) is refused (#379). Declare
+  key and licence mounts in `compose.yaml` and run `docker compose up`
+  to keep them prompt-free.
+
+### Added
+
+- **Every pull request installs the package on Ubuntu as a consumer
+  does** (#394). A new CI job builds the zip as the release does,
+  installs it into a fresh project with the latest Spec Kit release
+  (`specify init`, `specify extension add`,
+  `specify integration upgrade`), runs `project.sh` with its canaries,
+  doctor and a commit through the git hooks, and feeds every agent hook its input over a
+  pipe and over a UNIX socket, the Linux and WSL2 case of #348. The
+  check is `tests/linux/e2e.sh`; `tests/linux/Containerfile` runs it
+  locally with podman or docker.
+- **`git.gate_index`: pre-commit can judge the staged tree** (#378). With
+  the key on, `verify.sh --boundary git` runs on a temporary checkout of
+  the index git hands the hook (`git add -p`, `commit -a` and
+  `commit <paths>` alike), outside the project, instead of on the working
+  tree, so a partial commit is judged on what it commits and the 0.7.0
+  staged-and-unstaged refusal (#366) applies only with the key off. The
+  checkout carries the projected runtime and links the project's
+  top-level `node_modules`; project gates and accept blocks run there
+  too. The working tree, index and stash are never touched, and the
+  checkout is removed on every exit.
+- **The walk resolves its tools through mise** (#374). When the project
+  root has a `mise.toml` or `.mise.toml` and mise is on PATH, prettier
+  and markdownlint-cli2 come from `node_modules/.bin`, then `mise which`,
+  then PATH, run with mise's node first on PATH; shellcheck comes from
+  `mise which` first. The parity gate compares the tool with its pin as
+  before and names `mise install` for a drift from a mise pin. Doctor
+  reports a mise config without mise installed as a `[rec]`: the gates
+  then fall back to PATH.
+- **Doctor names pending mise installs** (#377). With a root mise config,
+  doctor runs `mise install --dry-run` and lists each `tool@version` it
+  would install in a `[rec]` (the first gate that runs one would install
+  it on its own time); a dry run that fails is a `[rec]` with mise's
+  message, never "nothing pending".
+
 ### Fixed
 
+- **The canary suite no longer reads the user's global git config**
+  (#403, found downstream). Under a global `core.hooksPath`, the
+  `worktree` and `staged` canaries copied their hook over the user's own
+  global `pre-commit` hook; a global `core.excludesFile` listing
+  `.specify/` stopped the suite at a sandbox seed commit. The sandboxes
+  now run git with `GIT_CONFIG_GLOBAL=/dev/null` and
+  `GIT_CONFIG_NOSYSTEM=1`, and a canary refuses to install a hook
+  outside its sandbox.
+- **A gates call inside an if block counts when its refusal ends the
+  hook** (#404, found downstream). A shared hook that runs gates only
+  where they are installed, its call indented in an `if` block and
+  followed by `|| exit $?`, was reported as not calling gates, and
+  `project.sh` suggested `--wire-manager`, which would run gates
+  twice. An indented call in an if block now counts when it is followed
+  by `|| exit` or run with `exec`, and a hook that calls gates itself
+  counts whatever its manager's configuration says.
+- **README "Upgrade" names the minimum cosign version** (#390, found
+  downstream). The release bundle uses the Sigstore bundle format v0.3,
+  which `cosign verify-blob` reads from cosign 2.4.0 on; an older cosign
+  such as 2.2.1 fails on the bundle before checking anything. The README
+  and the release notes now say so.
+- **The release notes show the upgrade, not only the install** (#391,
+  found downstream). They opened with `specify extension add`, which
+  fails on a repository that already has the extension. The release
+  workflow's notes now add the upgrade steps right after the install
+  lines: remove keeping the configuration, add, `integration upgrade`
+  without `--force` first, and `project.sh`. README "Upgrade" and the
+  notes also say that `specify extension list` reports the vendored copy,
+  while the hooks keep running the projected one until `project.sh` runs:
+  a 0.7.0 install on WSL2 still failed on the old hook's input read.
+- **Attribution inside fenced code is refused again** (#392, found
+  downstream). Since 0.7.0 the branding rules skip code, and the
+  attribution check inside code knew only six verbs, so a fenced
+  "drafted by" line naming the assistant, an assisted-by trailer and a
+  vendor no-reply address passed in commit messages and PR text. The
+  attribution is now judged in the whole text, code included: more verbs
+  (drafted, assisted, co-written, co-authored), any trailer-shaped
+  `<Word>-by:` line and any no-reply address that names a configured term
+  or the standalone product name. A plain term in code still passes, and
+  `git.ai_branding.allow_phrases` exempts all three forms.
+- **`rm` of the project root or a `.git` is refused** (#388, found
+  downstream). `rm -rf .`, `rm -rf ../<project>`,
+  `cd .. && rm -rf <project>`, `rm -rf .git` and `rm -rf "$PWD"` ran. A
+  target that resolves to the project root, the session repository's top
+  level, a directory above either, or a `.git` is now refused outside
+  the temp directories; the `objects` and `refs` of a `.git` ask, and
+  other paths under it (`rm -f .git/index.lock`) still run. A target
+  that starts with `$PWD`, `$CLAUDE_PROJECT_DIR`, `$HOME` or `$TMPDIR` is
+  resolved, and so is a variable assigned from `mktemp` earlier in the
+  same command (`d=$(mktemp -d); ...; rm -rf "$d"` runs); one that
+  starts with another variable or a command substitution now asks
+  instead of passing.
+- **`find -delete` and `find -exec rm` are checked** (#389, found
+  downstream). The rm guard read only `rm` itself, so
+  `find .. -name x -exec rm -rf {} +` and `find / -delete` passed. A
+  deleting `find` (`-delete`, `-exec`, `-execdir`, `-ok`, `-okdir` with
+  `rm`) now counts as an `rm` of its start paths: refused outside the
+  project, its repository and the temp directories, and from the project
+  root or a `.git` when no test narrows it (`find . -delete`). A start
+  path it cannot resolve, and a `find` from the root narrowed only by
+  `-type` or `-maxdepth` or by tests joined with an `-o` outside
+  parentheses, ask. `find . -name '*.tmp' -delete` runs.
+- **A failed parse in validate-bash asks** (#388, found in review).
+  Where the hook parsed the command for a check through awk in a process
+  substitution or behind `|| true`, an awk error left the check with
+  nothing to read and the command ran (also in 0.7.0). Each such parse
+  step now asks when it fails, naming the step.
+- **Container mounts are judged by their host side** (#379). The
+  secret-file check read `-v <host>:<container>` as one word, whose last
+  part is the container path, so `docker run -v ~/k.pem:/k:ro img` and
+  a read-only mount of `~/.ssh` ran. The host side of
+  `-v`/`--volume` and the source of `--mount type=bind` of `docker`,
+  `podman` and `docker-compose` `run` and `create` now ask for a key file
+  and are refused for a sensitive directory.
 - **Accept blocks no longer list every ignored entry at every block**
   (#395). Since 0.7.0 (#360) each snapshot listed every name under every
   ignored directory, and every block takes one: with an ignored

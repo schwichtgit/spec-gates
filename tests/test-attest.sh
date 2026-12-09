@@ -530,6 +530,103 @@ sc_lone() { # the resolved binary and its version, with no shellcheck on PATH
 expect "wrapper only: it runs, versioned by its own answer, not package.json" \
     "$(sc_lone)" "node_modules/.bin/shellcheck|0.10.0"
 
+# --- 10d: tools resolved through mise (feature 009, #374) ---
+# A fake mise (tests/lib/fixture.sh) resolves tools from its tools/
+# directory; a fake shellcheck first on PATH reports another version, so
+# the attested binary and version say which one ran.
+echo ""
+echo "=== tools resolved through mise (feature 009) ==="
+# shellcheck source=tests/lib/fixture.sh
+source "$REPO_ROOT/tests/lib/fixture.sh"
+MZ="$WORKDIR/mise-fake"
+MZB="$(fx_fake_mise "$MZ")"
+MZ_PATH="$MZB:$(printenv PATH)"
+mkdir -p "$WORKDIR/mise-pathbin"
+fake_tool() { # <file> <version> <ran-log>: a tool that prints its version or logs a run
+    # shellcheck disable=SC2016  # the fake's own expansions
+    printf '#!/bin/sh\n[ "$1" = --version ] && { echo "%s"; exit 0; }\necho "$0 $*" >>"%s"\nexit 0\n' "$2" "$3" >"$1"
+    chmod +x "$1"
+}
+fake_tool "$MZ/tools/shellcheck" "ShellCheck version: 0.9.0" "$MZ/ran"
+fake_tool "$WORKDIR/mise-pathbin/shellcheck" "ShellCheck version: 0.7.0" "$WORKDIR/mise-pathbin/ran"
+SC_POLICY='{ "hooks": { "shellcheck": { "include": ["**/*.sh"], "orchestrator": "none", "severity": "error" }, "verify-quality": { "orchestrator": "none", "severity": "error" } } }'
+mise_gate() { # <dir> -> the attestation's shellcheck and parity entries, one line
+    PATH="$MZB:$WORKDIR/mise-pathbin:${MZ_PATH#"$MZB":}" CLAUDE_PROJECT_DIR="$1" \
+        bash "$1/.specify/gates/verify.sh" --boundary ci --json 2>/dev/null \
+        | jq -r '.attestation.gates
+            | (.[] | select(.name == "shellcheck") | "\(.bin)|\(.version)|\(.pinned)") + "|"
+              + (.[] | select(.name == "parity") | "\(.result)|\(.reason)")' || true
+}
+DMZ="$WORKDIR/mise-resolve"
+project "$DMZ" "$SC_POLICY"
+printf 'echo hi\n' >"$DMZ/a.sh"
+printf '[tools]\nshellcheck = "0.9.0"\n' >"$DMZ/mise.toml"
+DMZP="$(cd "$DMZ" && pwd -P)"
+rm -f "$MZ/calls" "$MZ/ran"
+expect "mise.toml: shellcheck is the one mise resolves, held to the mise pin" \
+    "$(mise_gate "$DMZ")" "$MZ/tools/shellcheck|0.9.0|0.9.0|pass|"
+expect "mise is asked from the project root" "$(grep -c "^$DMZP which shellcheck\$" "$MZ/calls" || true)" 1
+# The fixture is no git repository, so the walk lists files in directory
+# order: a.sh is one argument among the projected runtime's scripts, last
+# on macOS but anywhere on Linux.
+expect "the shellcheck mise resolves is the one that checks the files" "$(grep -cE " a\.sh( |\$)" "$MZ/ran" || true)" 1
+printf '[tools]\nshellcheck = "0.8.0"\n' >"$DMZ/mise.toml"
+expect "a drift from the mise pin fails parity and names mise install" \
+    "$(mise_gate "$DMZ")" "$MZ/tools/shellcheck|0.9.0|0.8.0|fail|shellcheck: resolved 0.9.0, pinned 0.8.0 (install the pinned version: mise install)"
+mv "$DMZ/mise.toml" "$DMZ/.mise.toml"
+expect ".mise.toml switches resolution through mise on too" \
+    "$(mise_gate "$DMZ" | cut -d'|' -f1)" "$MZ/tools/shellcheck"
+rm -f "$DMZ/.mise.toml"
+printf 'shellcheck 0.8.0\n' >"$DMZ/.tool-versions"
+rm -f "$MZ/calls"
+expect "no mise config: PATH as before, the .tool-versions fix as before" \
+    "$(mise_gate "$DMZ")" "shellcheck|0.7.0|0.8.0|fail|shellcheck: resolved 0.7.0, pinned 0.8.0 (install the pinned version: bash .specify/gates/install-shellcheck.sh)"
+expect "no mise config: mise is never called" "$([[ -f "$MZ/calls" ]] && echo called || echo none)" none
+rm -f "$DMZ/.tool-versions"
+printf '[tools]\nshellcheck = "0.7.0"\n' >"$DMZ/mise.toml"
+mv "$MZ/tools/shellcheck" "$MZ/shellcheck.off"
+expect "mise cannot resolve the tool: PATH as before" "$(mise_gate "$DMZ")" "shellcheck|0.7.0|0.7.0|pass|"
+mv "$MZ/shellcheck.off" "$MZ/tools/shellcheck"
+
+# The npm tools: the project's node_modules copy still comes first, run by
+# the node mise resolves. The fake node logs the script it was given.
+DMN="$WORKDIR/mise-node"
+mkdir -p "$DMN/.specify/gates/lib" "$DMN/node_modules/.bin" "$DMN/node_modules/prettier"
+cp "$REPO_ROOT/extension/runtime/verify.sh" "$DMN/.specify/gates/"
+cp "$REPO_ROOT/extension/runtime/lib/"*.sh "$DMN/.specify/gates/lib/"
+printf '%s' "$NONE_PRETTIER" >"$DMN/.specify/gates/policy.json"
+printf '#!/usr/bin/env node\n' >"$DMN/node_modules/.bin/prettier"
+chmod +x "$DMN/node_modules/.bin/prettier"
+printf '{"name":"prettier","version":"3.1.0"}\n' >"$DMN/node_modules/prettier/package.json"
+printf '# Title\n' >"$DMN/README.md"
+printf '[tools]\nnode = "22.1.0"\n' >"$DMN/mise.toml"
+# The fake node answers a script's --version as prettier 3.9.9 would; mise's
+# prettier is such a script, so its version is read only on mise's node.
+# shellcheck disable=SC2016  # the fake's own expansions
+printf '#!/bin/sh\n[ "$2" = --version ] && { echo 3.9.9; exit 0; }\necho "$*" >>"%s"\n' "$MZ/node-ran" >"$MZ/tools/node"
+chmod +x "$MZ/tools/node"
+printf '#!/usr/bin/env node\n' >"$MZ/tools/prettier"
+chmod +x "$MZ/tools/prettier"
+rm -f "$MZ/node-ran"
+MN_BIN="$(PATH="$MZ_PATH" CLAUDE_PROJECT_DIR="$DMN" bash "$DMN/.specify/gates/verify.sh" --boundary ci --json 2>/dev/null \
+    | jq -r '.attestation.gates[] | select(.name == "prettier") | "\(.bin)|\(.version)|\(.result)"' || true)"
+expect "node_modules/.bin/prettier still comes before mise's prettier" "$MN_BIN" "node_modules/.bin/prettier|3.1.0|pass"
+expect "prettier runs on the node mise resolves" \
+    "$(grep -c "node_modules/.bin/prettier --check" "$MZ/node-ran" 2>/dev/null || true)" 1
+# The agent hooks' formatter resolves node the same way (FR-006).
+rm -f "$MZ/node-ran"
+(cd "$DMN" && PATH="$MZ_PATH" CLAUDE_PROJECT_DIR="$DMN" bash -c '
+    source .specify/gates/lib/policy.sh
+    source .specify/gates/lib/formatter-dispatch.sh
+    format_file "$PWD/README.md"' >/dev/null 2>&1 || true)
+expect "the post-edit formatter runs prettier on mise's node" \
+    "$(grep -c "node_modules/.bin/prettier --write" "$MZ/node-ran" 2>/dev/null || true)" 1
+rm -rf "$DMN/node_modules"
+MN_BIN="$(PATH="$MZ_PATH" CLAUDE_PROJECT_DIR="$DMN" bash "$DMN/.specify/gates/verify.sh" --boundary ci --json 2>/dev/null \
+    | jq -r '.attestation.gates[] | select(.name == "prettier") | "\(.bin)|\(.version)"' || true)"
+expect "without node_modules, prettier is the one mise resolves" "$MN_BIN" "$MZ/tools/prettier|3.9.9"
+rm -f "$MZ/tools/node" "$MZ/tools/prettier"
+
 # --- 11: the spec object (feature 002, FR-008) ---
 echo ""
 echo "=== spec object: counts, outcomes, policy-disabled absence ==="

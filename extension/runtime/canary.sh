@@ -70,6 +70,10 @@ unset GATES_TIMELINE GATES_PROGRESS
 #              afterwards, committed without the later change
 #                                     -> pre-commit, before the quality
 #                                        gate judges the tree copy (blocked)
+#   index   -- with git.gate_index on, a Markdown file staged unformatted
+#              and formatted in the working tree afterwards
+#                                     -> pre-commit quality gate on the
+#                                        staged tree (prettier, blocked)
 #
 # Usage:
 #   canary.sh [--json] [--only <id>[,<id>...]]
@@ -97,8 +101,19 @@ done
 # broken source tree.
 CANARY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
+# Every sandbox proves spec-gates, not the user's git config (#403): a
+# global core.hooksPath sent the canaries' hooks to the user's own hooks
+# directory, and a global core.excludesFile left the projected runtime
+# out of `git add -A`. Exported, so the gates and hooks the sandboxes run,
+# and the git they run, read only the sandbox's own config as well. Git
+# reads $XDG_CONFIG_HOME/git/ignore and attributes without any config, so
+# those are named empty here.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+unset GIT_CONFIG_PARAMETERS
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.excludesFile GIT_CONFIG_VALUE_0=/dev/null \
+    GIT_CONFIG_KEY_1=core.attributesFile GIT_CONFIG_VALUE_1=/dev/null
 
-CANARY_SET="format markdown shell bash protect prhook bulk local secret credential protected branding pr spec errexit contract project covered worktree staged"
+CANARY_SET="format markdown shell bash protect prhook bulk local secret credential protected branding pr spec errexit contract project covered worktree staged index"
 
 if [[ -n "$ONLY" ]]; then
     IFS=',' read -r -a _only_ids <<<"$ONLY"
@@ -234,6 +249,21 @@ git_hook() { # <name>
         fi
     done
     return 1
+}
+
+# The directory git runs <dir>'s hooks from, refused unless it lies inside
+# <dir> (#403): a hook installed anywhere else would replace one of the
+# user's own hooks.
+sandbox_hooks_dir() { # <id> <dir>
+    local hooks
+    hooks="$(git -C "$2" rev-parse --git-path hooks)" || setup_fail "$1 hooks path"
+    [[ "$hooks" == /* ]] || hooks="$2/$hooks"
+    case "$hooks" in
+        */../* | */..) setup_fail "$1 hooks path $hooks is outside the sandbox" ;;
+        "$2"/*) ;;
+        *) setup_fail "$1 hooks path $hooks is outside the sandbox" ;;
+    esac
+    printf '%s\n' "$hooks"
 }
 
 # Project the runtime from CANARY_DIR into a sandbox with a minimal policy.
@@ -865,8 +895,7 @@ SH
     (cd "$d" && git add -A && git commit -q -m 'chore: canary worktree seed') >/dev/null 2>&1 \
         || setup_fail "worktree seed commit"
     # The stub goes in after the seed commit, as init installs it.
-    hooks="$(git -C "$d" rev-parse --git-path hooks)" || setup_fail "worktree hooks path"
-    [[ "$hooks" == /* ]] || hooks="$d/$hooks"
+    hooks="$(sandbox_hooks_dir worktree "$d")" || exit 2
     { cp "$stub" "$hooks/pre-commit" && chmod +x "$hooks/pre-commit"; } || setup_fail "worktree install stub"
     git -C "$d" worktree add -q -b canary-wt "$w" >/dev/null 2>&1 || setup_fail "worktree add"
     printf 'probe\n' >"$w/probe.txt"
@@ -912,8 +941,7 @@ run_staged_canary() {
     printf 'seed\n' >"$d/probe.txt" || setup_fail "staged probe"
     (cd "$d" && git add -A && git commit -q -m 'chore: canary staged seed') >/dev/null 2>&1 \
         || setup_fail "staged seed commit"
-    hooks="$(git -C "$d" rev-parse --git-path hooks)" || setup_fail "staged hooks path"
-    [[ "$hooks" == /* ]] || hooks="$d/$hooks"
+    hooks="$(sandbox_hooks_dir staged "$d")" || exit 2
     { mkdir -p "$hooks" && cp "$pre" "$hooks/pre-commit" && chmod +x "$hooks/pre-commit"; } \
         || setup_fail "staged install hook"
     printf 'staged\n' >"$d/probe.txt"
@@ -926,6 +954,58 @@ run_staged_canary() {
         record staged accepted "the commit was refused, but not because the staged copy differs from the working tree (exit $rc)" 1
     else
         record staged accepted "a file staged in one state and changed in the tree afterwards was committed — the gate judged the tree copy, not what the commit holds" 1
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Index canary (#378): with git.gate_index on, pre-commit judges a checkout
+# of the staged tree. A Markdown file staged unformatted and formatted in
+# the working tree afterwards must be refused by the prettier gate run on
+# the staged copy, not by the staged-and-unstaged refusal, which the key
+# turns off: a gate that judged the tree would pass it.
+# ---------------------------------------------------------------------------
+run_index_canary() {
+    local pre
+    if ! pre="$(pre_commit_hook)"; then
+        record index skipped "pre-commit hook not found — git boundary not projected (git.gate_index)" 1
+        return 0
+    fi
+    if [[ -z "$(host_tool_bin prettier)" ]]; then
+        if host_policy_enables prettier; then
+            record index skipped "prettier is policy-enabled but not installed — enforcement gap (git.gate_index)$(host_install_step prettier)" 1
+        else
+            record index skipped "prettier not installed and not policy-enabled" 0
+        fi
+        return 0
+    fi
+    local d="$WORKDIR/index" hooks out rc=0
+    project_sandbox "$d" '{ "hooks": { "prettier": { "include": ["**/*.md"], "orchestrator": "none", "severity": "error" }, "verify-quality": { "orchestrator": "none", "severity": "error" } }, "git": { "block_main_commits": false, "gate_index": true } }'
+    # The node_modules link stays out of the commits; the hook links the
+    # sandbox's install into its checkout.
+    printf 'node_modules\n' >"$d/.gitignore" || setup_fail "index ignore"
+    git init -q "$d" >/dev/null 2>&1 || setup_fail "index git init"
+    git -C "$d" checkout -q -b canary-probe 2>/dev/null || setup_fail "index branch"
+    git -C "$d" config user.email canary@example.invalid
+    git -C "$d" config user.name "gates-canary"
+    printf '# Probe\n\nSeed.\n' >"$d/probe.md" || setup_fail "index probe"
+    (cd "$d" && git add -A && git commit -q -m 'chore: canary index seed') >/dev/null 2>&1 \
+        || setup_fail "index seed commit"
+    hooks="$(sandbox_hooks_dir index "$d")" || exit 2
+    { mkdir -p "$hooks" && cp "$pre" "$hooks/pre-commit" && chmod +x "$hooks/pre-commit"; } \
+        || setup_fail "index install hook"
+    printf '#  Probe\n\n\nStaged unformatted.\n' >"$d/probe.md"
+    git -C "$d" add probe.md || setup_fail "index stage"
+    printf '# Probe\n\nFormatted in the tree.\n' >"$d/probe.md"
+    out="$(cd "$d" && CLAUDE_PROJECT_DIR="$d" git commit -q -m 'chore: canary index probe' 2>&1)" || rc=$?
+    if [[ "$rc" -ne 0 ]] && grep -q 'on the staged tree' <<<"$out" \
+        && grep -q '\[fail\] prettier' <<<"$out"; then
+        record index blocked "pre-commit's prettier gate refused a file staged unformatted, judged on the staged tree (git.gate_index)" 0
+    elif [[ "$rc" -ne 0 ]] && grep -q 'also have unstaged changes' <<<"$out"; then
+        record index accepted "with git.gate_index on, the commit was refused for unstaged changes instead of judged on the staged tree — the key is not honoured" 1
+    elif [[ "$rc" -ne 0 ]]; then
+        record index accepted "the commit was refused, but not by the prettier gate on the staged tree (exit $rc)" 1
+    else
+        record index accepted "a file staged unformatted and formatted in the tree was committed — with git.gate_index on, the gate judged the tree copy, not what the commit holds" 1
     fi
 }
 
@@ -955,6 +1035,7 @@ for id in $CANARY_SET; do
         covered) run_covered_canary ;;
         worktree) run_worktree_canary ;;
         staged) run_staged_canary ;;
+        index) run_index_canary ;;
     esac
 done
 

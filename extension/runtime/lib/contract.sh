@@ -66,7 +66,8 @@ gates_contract_merge() { # <snapshot> <overlay>
 # the effective policy. A "leaf" is a scalar or a whole array reached via
 # object keys only — array interiors are excluded so a list edit is ONE
 # deviation on the list, not one per element. Defined-order fields classify
-# as "weakened" or "strengthened": enabled and the git toggles true->false,
+# as "weakened" or "strengthened": enabled and the git toggles true->false
+# (git.gate_index too, absent counting as its default false),
 # severity/parity moving right, include losing globs or exclude gaining
 # them, git.ai_branding.terms losing terms. A whole hook the effective side
 # drops (null or absent) is ONE weakened deviation marked "removed".
@@ -117,6 +118,9 @@ gates_contract_deviations() { # <snapshot> <effective> [delta]
         # Toggles that relax a protection when on (#313): true is the
         # weaker side, and an absent key is its default, false.
         def git_relaxers: ["allow_force_with_lease_on_branches"];
+        # Toggles that tighten a protection when on (#378): true is the
+        # stronger side, and an absent key is its default, false.
+        def git_hardeners: ["gate_index"];
         def leaves: [ paths(type != "object") | select(all(.[]; type == "string"))
                       | select(any(.[]; startswith("_")) | not) ];
         def hook_names: (.hooks // {}) | if type == "object" then
@@ -206,12 +210,18 @@ gates_contract_deviations() { # <snapshot> <effective> [delta]
             | ($base | try getpath($p) catch null) as $bv
             | ($eff | try getpath($p) catch null) as $ev
             | select($bv != $ev)
+            # A hardener left unset equals its default: no change.
+            | select(($p | length) == 2 and $p[0] == "git" and ($p[1] | IN(git_hardeners[]))
+                     and ($bv // false) == ($ev // false) | not)
             | ($p | last | tostring) as $leaf
             | ($bv // sev_default($p)) as $bs
             | ($ev // sev_default($p)) as $es
             | ( if ($p | length) == 2 and $p[0] == "git" and ($leaf | IN(git_relaxers[]))
                    and (($bv // false) | type) == "boolean" and (($ev // false) | type) == "boolean" then
                   (if ($ev // false) then "weakened" else "strengthened" end)
+                elif ($p | length) == 2 and $p[0] == "git" and ($leaf | IN(git_hardeners[]))
+                   and (($bv // false) | type) == "boolean" and (($ev // false) | type) == "boolean" then
+                  (if ($ev // false) then "strengthened" else "weakened" end)
                 elif ($leaf == "enabled"
                     or ($p | length) == 2 and $p[0] == "git" and ($leaf | IN(git_toggles[])))
                    and ($bv | type) == "boolean" and ($ev | type) == "boolean" then

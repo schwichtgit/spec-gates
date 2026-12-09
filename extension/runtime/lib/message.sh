@@ -71,7 +71,8 @@ PYEOF
 # blocks, inline code spans and inline link targets are quoted commands,
 # tool output and addresses, not what the author says. A fence that is
 # never closed hides nothing: its lines are printed as they are. Link text
-# and a bare URL stay. Attribution rules read the text before this.
+# and a bare URL stay. Attribution is read from the whole text, code
+# included (_gates_msg_attribution).
 _gates_msg_prose() {
     # A fence is three or more backticks or tildes after at most three
     # spaces; it closes on a line of the same character, at least as many,
@@ -100,6 +101,23 @@ _gates_msg_prose() {
         }
         END { if (open != "") for (i = 1; i <= n; i++) print held[i] }' \
         | sed -e 's/`[^`]*`//g' -e 's/\]([^)]*)/]/g'
+}
+
+# The attribution in the whole text, code included (stdin -> stdout): code
+# quotes commands, but an attribution in a fenced block or a code span is
+# still the author's (#392). Prints the phrase after an attribution verb
+# ("drafted by ...", read with line breaks joined), every trailer-shaped
+# "<Word>-by:" line (leading blanks allowed) and every no-reply e-mail
+# address. The callers judge the printed text for the branding terms and
+# the standalone name; a trailer or address that names neither passes.
+_gates_msg_attribution() {
+    local text
+    # shellcheck disable=SC2016  # the backtick is text
+    text="$(tr -d '`')"
+    tr -s '[:space:]' ' ' <<<"$text" \
+        | grep -oiE '(generated|made|created|built|written|authored|drafted|assisted|co-written|co-authored) (with|by) \[?[^ ]+' || true
+    grep -iE '^[[:space:]]*[A-Za-z][A-Za-z0-9]*(-[A-Za-z0-9]+)*-by:' <<<"$text" || true
+    grep -oE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+' <<<"$text" | grep -iE 'no-?reply' || true
 }
 
 gates_message_check() { # <commit|pr> <text> [generated]
@@ -173,15 +191,12 @@ gates_message_check() { # <commit|pr> <text> [generated]
         # holds a hyphen itself is checked against the whole text.
         # Terms are judged in prose only: a fenced block, an inline code
         # span or a link target that names one quotes a command or an
-        # address. Code hides no attribution: the word after "generated
-        # with", "written by" and the like is judged too, read from the
-        # whole text with line breaks and backticks removed.
-        local prose_msg attr_msg term_msg
+        # address. Code hides no attribution: the word after an attribution
+        # verb, a "<Word>-by:" trailer line and a no-reply address are
+        # judged in the whole text (#392).
+        local prose_msg term_msg
         prose_msg="$(_gates_msg_prose <<<"$brand_msg")"
-        # shellcheck disable=SC2016  # the backtick is text
-        attr_msg="$(tr -d '`' <<<"$brand_msg" | tr -s '[:space:]' ' ' \
-            | grep -oiE '(generated|made|created|built|written|authored) (with|by) \[?[^ ]+' || true)"
-        prose_msg="$prose_msg"$'\n'"$attr_msg"
+        prose_msg="$prose_msg"$'\n'"$(_gates_msg_attribution <<<"$brand_msg")"
         term_msg="$(LC_ALL=C sed -E -e 's/[^A-Za-z0-9_-]/& /g' \
             -e 's/(^|[^A-Za-z0-9_-])[a-z][a-z0-9]*(-[a-z][a-z0-9]*)+([^A-Za-z0-9_-]|$)/\1 \3/g' \
             <<<"$prose_msg")"
@@ -224,12 +239,10 @@ gates_message_check() { # <commit|pr> <text> [generated]
             | sed 's/[Cc]laude-[A-Za-z0-9._-]*//g' \
             | sed 's/([^)]*)//g')"
         cleaned="$(_gates_msg_prose <<<"$stripped")"
-        # The attribution is read with line breaks joined: a fenced block
-        # is not judged line by line any more, so "made by" and the name on
-        # two lines of one must still be found.
+        # The attribution (verb phrase, trailer line, no-reply address) is
+        # read from the whole stripped text, code included, as for the terms.
         if grep -qiE '\bClaude\b' <<<"$cleaned" \
-            || grep -qiE '\b(generated|made|created|built|written|authored) (with|by) \[?claude\b' \
-                <<<"$(tr -d '`' <<<"$stripped" | tr -s '[:space:]' ' ')"; then
+            || grep -qiE '\bClaude\b' <<<"$(_gates_msg_attribution <<<"$stripped")"; then
             _err "Standalone 'Claude' detected (use 'Claude Code' if needed)."
             echo "  A legitimate phrase (a product or model name your repo integrates) can be allowed via git.ai_branding.allow_phrases." >&2
         fi
@@ -259,7 +272,7 @@ gates_message_check() { # <commit|pr> <text> [generated]
     # line break (#170), also in a code span (#307). tr, not ${msg//...}:
     # bash 3.2 makes that quadratic.
     if [[ "$mode" == "pr" ]] \
-        && grep -qiE '(generated|made|created|built|written)[[:space:]]+(with|by)[[:space:]]+\[?`?\[?claude[[:space:]]+code([^[:alnum:]]|$)' \
+        && grep -qiE '(generated|made|created|built|written|authored|drafted|assisted|co-written|co-authored)[[:space:]]+(with|by)[[:space:]]+\[?`?\[?claude[[:space:]]+code([^[:alnum:]]|$)' \
             <<<"$(tr -s '[:space:]' ' ' <<<"$msg")"; then
         _err "Agent attribution line detected (Generated with Claude Code)."
     fi

@@ -588,6 +588,20 @@ cp "$CL/new.json" "$CL/old.json"
 printf '%s' "{\"hooks\":{},\"git\":{\"$FWL\":false}}" >"$CL/new.json"
 expect_contains "git.$FWL true->false is a strengthening" "$(devs delta)" "- strengthened: git.$FWL"
 expect "git.$FWL true->false is no overlay deviation" "$(devs "" | grep -c "$FWL" || true)" 0
+# git.gate_index has the git boundary judge exactly what is committed
+# (#378): on is the stronger side, and an unset key is its default, false.
+GIX=gate_index
+printf '%s' '{"hooks":{}}' >"$CL/old.json"
+printf '%s' "{\"hooks\":{},\"git\":{\"$GIX\":true}}" >"$CL/new.json"
+expect "git.$GIX unset->true is no overlay deviation" "$(devs "" | grep -c "$GIX" || true)" 0
+expect_contains "git.$GIX unset->true is a strengthening (delta)" "$(devs delta)" "- strengthened: git.$GIX"
+cp "$CL/new.json" "$CL/old.json"
+printf '%s' "{\"hooks\":{},\"git\":{\"$GIX\":false}}" >"$CL/new.json"
+expect_contains "git.$GIX true->false is a weakening" "$(devs "")" "- weakened: git.$GIX"
+printf '%s' '{"hooks":{}}' >"$CL/new.json"
+expect_contains "git.$GIX true->unset is a weakening" "$(devs "")" "- weakened: git.$GIX"
+printf '%s' "{\"hooks\":{},\"git\":{\"$GIX\":false}}" >"$CL/old.json"
+expect "git.$GIX false->unset is no change (delta)" "$(devs delta | grep -c "$GIX" || true)" 0
 
 echo ""
 echo "=== project gate classification (feature 006, contracts/policy-gates.md) ==="
