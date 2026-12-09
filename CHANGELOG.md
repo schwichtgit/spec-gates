@@ -8,7 +8,19 @@ never touches `.specify/gates/policy.json`. New policy keys take the
 defaults stated here until you set them. Releases before 0.3.3 are
 described in their [GitHub release notes](https://github.com/schwichtgit/spec-gates/releases).
 
-## [Unreleased]
+## 0.7.1 — 2026-12-08
+
+### Upgrading
+
+- Upgrade as for 0.7.0 (README "Upgrade"): on a repository that has the
+  extension, `specify extension remove gates --keep-config --force`, then
+  `specify extension add`, `specify integration upgrade` without
+  `--force` first, and `project.sh`. 0.7.1 changes no policy key and no
+  canary count.
+- If you use a global `core.hooksPath` and ran `project.sh` or
+  `doctor --canary` with 0.7.0, check your global `pre-commit` hook: the
+  0.7.0 canary suite could replace it with the spec-gates stub (#403).
+  Restore it from your own copy; 0.7.1 never writes outside its sandboxes.
 
 ### Fixed
 
