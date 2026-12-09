@@ -591,6 +591,22 @@ rc_is "lefthook: gates only under pre-push: -> exit 1" 1 "$D" --skip-canary
 ok "lefthook: pre-commit is planned although the file mentions its hook" grep -q 'lefthook owns the git hooks and does not run gates for: pre-commit' <<<"$OUT"
 rc_is "lefthook: --wire-manager still leaves pre-commit to the user" 1 "$D" --skip-canary --wire-manager
 ok "lefthook: told to merge pre-commit by hand" grep -q 'merge this spec-gates command into your existing pre-commit: block' <<<"$OUT"
+# A shared hook that calls gates itself in a guarded if block, then runs
+# lefthook (#404): gates runs for pre-commit, so it is not planned (a
+# --wire-manager entry would run gates twice); without the exit it is.
+fixture
+printf 'pre-commit:\n  commands:\n    lint:\n      run: echo user-lint\n' >"$D/lefthook.yml"
+# shellcheck disable=SC2016  # the hook body is written literally
+printf '#!/bin/sh\nif [ -f .specify/gates/hooks/pre-commit ]; then\n    bash .specify/gates/hooks/pre-commit "$@" || exit $?\nfi\nlefthook run pre-commit "$@"\n' >"$D/.git/hooks/pre-commit"
+chmod +x "$D/.git/hooks/pre-commit"
+rc_is "lefthook: a guarded gates call in the hook (other hooks still unwired) -> exit 1" 1 "$D" --skip-canary
+plan="$(grep 'does not run gates for:' <<<"$OUT" || true)"
+ok "lefthook: the hook that calls gates itself is not planned" bash -c "[[ -n \"\$1\" ]] && ! grep -q 'pre-commit' <<<\"\$1\"" _ "$plan"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nif [ -f .specify/gates/hooks/pre-commit ]; then\n    bash .specify/gates/hooks/pre-commit "$@"\nfi\nlefthook run pre-commit "$@"\n' >"$D/.git/hooks/pre-commit"
+rc_is "lefthook: the same call without the exit -> exit 1" 1 "$D" --skip-canary
+plan="$(grep 'does not run gates for:' <<<"$OUT" || true)"
+ok "lefthook: without the exit, pre-commit is planned" grep -q 'pre-commit' <<<"$plan"
 # lefthook reads lefthook.toml / .json / .jsonc too (#167): a lefthook.yml
 # next to them would replace the user's configuration.
 for cfg in lefthook.toml .lefthook.jsonc .config/lefthook.json; do

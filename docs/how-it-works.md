@@ -421,11 +421,16 @@ whole command (optionally behind `exec` and `bash`/`sh`, its path led by
 `./`, `$(...)/` or `$VAR/`), with plain arguments, an optional
 `|| exit`, and at most a trailing comment. `|| true`, `&`, a pipe, `;`, a
 leading `true ||`, `echo` or `:`, or a call inside a shell comment does
-not count; neither does an indented line, which sits in a block. In a
-script git runs directly (not husky, which runs its scripts under
-`sh -e`), the call must also end the script on failure: under `set -e`,
-behind `exec`, followed by `|| exit`, or as the last command. Only the
-configuration of the manager that runs the hook is read, and only where
+not count. An indented line sits in a block and counts only inside an
+`if` block (not a loop, `case` or function), behind `exec` or followed by
+`|| exit`, as in a shared hook that runs gates only where it is
+installed: its refusal then ends the script. In a script git runs
+directly (not husky, which runs its scripts under `sh -e`), the call must
+also end the script on failure: under `set -e`, behind `exec`, followed
+by `|| exit`, or as the last command. A hook git runs that calls gates
+itself in such a form runs gates whatever its manager's configuration
+says. Otherwise only the configuration of the manager that runs the hook
+is read, and only where
 it runs the call-through for that hook: in lefthook, a job under the
 hook's own key without `skip:`/`only:`, not named (by tag or name) in the
 hook's `exclude_tags:`, whose `run:` is the call in that form; in the
