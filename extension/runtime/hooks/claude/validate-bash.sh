@@ -22,6 +22,26 @@ ask() {
 
 trap 'ask "validate-bash.sh failed unexpectedly (line $LINENO); run /speckit.gates.doctor"' ERR
 
+# A parse step whose output a check reads fails closed: a non-zero status
+# is recorded (the first, as "<step> <status>") and the command then asks,
+# since the check saw nothing. Where the output feeds a loop through a
+# process substitution, whose status bash drops, the step's last line is
+# "$PF <step> <status>" instead. GATES_TEST_PARSE_FAIL=<step>, read only
+# under GATES_TEST=1 (which the agent cannot set, see GATES_WEAK_VARS),
+# makes that step fail so the tests can prove it.
+PARSE_FAIL=""
+PF=$'\001PARSEFAIL'
+parse_failed() { [[ -n "$PARSE_FAIL" ]] || PARSE_FAIL="$1"; }
+# pawk <step> <awk arguments>: awk as a parse step.
+pawk() {
+    local step="$1"
+    shift
+    if [[ "${GATES_TEST:-}" == 1 && "${GATES_TEST_PARSE_FAIL:-}" == "$step" ]]; then
+        return 3
+    fi
+    awk "$@"
+}
+
 # raw_field <name>: print the decoded value of the JSON string field <name>
 # from $INPUT without jq. A JSON string is a regular language, so the sed
 # match is exact for it; escapes are decoded below. Returns 1 when the
@@ -406,7 +426,7 @@ AWK
 }
 
 # Destructive filesystem operations (#68). `rm` must be a whole word (a path
-# prefix such as /bin/rm is fine), so "brainstorm /" does not match. Two
+# prefix such as /bin/rm is fine), so "brainstorm /" does not match. The
 # rules over each rm command segment:
 #   1. root, root wildcard, or home as a complete argument -- always blocked;
 #   2. any other absolute, ~/ or $HOME/ path -- blocked unless under a
@@ -420,14 +440,29 @@ AWK
 #      -rf data` and `rm -rf ../../data` are refused like `rm -rf
 #      /var/data`, while `cd src && rm -rf build` runs. After a `cd` it
 #      cannot follow (`cd "$D"`, `cd -`, popd) a relative target asks. A
-#      target that starts with a variable is not resolved.
-# Both read RMCMD, the command without its data (#218, #205): quoted
+#      target that starts with $HOME, $TMPDIR, $CLAUDE_PROJECT_DIR or $PWD
+#      is resolved like a literal path; one that starts with another
+#      variable or a command substitution asks;
+#   4. a target that resolves to the project root, the top level of the
+#      repository the session is in, a directory above either, or a .git
+#      (#388) -- blocked
+#      outside the temp roots, so `rm -rf .`, `cd .. && rm -rf <project>`
+#      and `rm -rf .git` are refused; the objects or refs of a .git ask,
+#      and anything else under a .git (`rm -f .git/index.lock`) runs;
+#   5. a find that deletes (-delete, or -exec rm and its -execdir, -ok,
+#      -okdir forms) is read as an rm of its start paths (#389): refused
+#      outside the project, its repository and the temp roots, and from
+#      the project root or a .git when no test narrows what it selects
+#      (`find . -delete`); `find . -name '*.tmp' -delete` runs. A start
+#      path it cannot resolve asks.
+# All read RMCMD, the command without its data (#218, #205): quoted
 # heredoc bodies, literal commit messages and gh bodies are left out, a
 # backtick ends a segment, and a redirect target (`grep -n rm x >
 # /dev/null`, `rm -f x 2>/dev/null`) is not an rm argument.
 # POSIX classes only: \b and \s differ between GNU grep (Linux/CI) and BSD
 # grep (macOS).
-RMCMD="$(printf '%s\n' "$COMMAND" | awk "$(quoted_heredoc_awk)" | awk -v mode=b "$INERT_AWK")"
+RMCMD="$(printf '%s\n' "$COMMAND" | awk "$(quoted_heredoc_awk)" | pawk rm-text -v mode=b "$INERT_AWK")" \
+    || parse_failed "rm-text $?"
 # shellcheck disable=SC2016
 RM_TARGET='(/|/\*|~|~/|~/\*|\$HOME|\$HOME/|\$HOME/\*|\$\{HOME\}|\$\{HOME\}/|"\$HOME"|"\$HOME/")'
 # shellcheck disable=SC2016  # the backtick is a literal segment end
@@ -480,7 +515,7 @@ fi
 # directories to itself. rm counts as the command word, also behind a
 # wrapper, find -exec, xargs or the opening quote of an `sh -c` or eval
 # string, also spelled \rm, so `git rm`, `docker rm` and `npm rm` are not
-# read.
+# read. A find that deletes adds "F" and "FU" lines (findstarts).
 rm_rel_awk() {
     cat <<'AWK'
     function norm(p,    n, a, k, m, o, out) {
@@ -506,15 +541,108 @@ rm_rel_awk() {
         if (substr(t, 1, l + 3) == "${" name "}" && (c == "/" || c == "")) return val substr(t, l + 4)
         return t
     }
+    # t with a leading $NAME or ${NAME} of a variable that holds a mktemp
+    # result (TV) replaced by a path under the temp root.
+    function tvlead(t,    n) {
+        if (substr(t, 1, 1) != "$") return t
+        for (n in TV) t = lead(t, n, tmp "/mktemp.gates")
+        return t
+    }
     # The directory after `cd t` from d; "?" when it cannot be followed.
     function cdto(d, t) {
         if (t == "" || t == "~") return home == "" ? "?" : home
         if (substr(t, 1, 2) == "~/" && home != "") t = home substr(t, 2)
         t = lead(t, "HOME", home); t = lead(t, "TMPDIR", tmp)
         t = lead(t, "CLAUDE_PROJECT_DIR", root); t = lead(t, "PWD", d == "?" ? "" : d)
-        if (t == "-" || t ~ /[]$`*?[{}~]/ || index(t, "\\")) return "?"
+        t = tvlead(t)
+        if (t == "-" || t ~ /[]$`*?[{}~]/ || index(t, "\\") || index(t, "\010")) return "?"
         if (substr(t, 1, 1) == "/") return norm(t)
         return d == "?" ? "?" : norm(d "/" t)
+    }
+    # A find -name pattern without [ or \ as an anchored regular
+    # expression.
+    function g2r(p,    r, k, n, ch) {
+        r = "^"; n = length(p)
+        for (k = 1; k <= n; k++) {
+            ch = substr(p, k, 1)
+            if (ch == "*") r = r ".*"
+            else if (ch == "?") r = r "."
+            else if (index("\\.^$+(){}|/[]", ch)) r = r "\\" ch
+            else r = r ch
+        }
+        return r "$"
+    }
+    # A find that deletes (-delete, or -exec, -execdir, -ok, -okdir
+    # running rm) deletes from its start paths (#389). One line per start path
+    # and directory: "F <resolved> <start> <scope>", or "FU <start>" when
+    # it cannot be resolved. scope is "a" when the expression selects
+    # everything (no test, or only options such as -mindepth, or a -name
+    # that matches .git), "q" when only -type, -xtype or -maxdepth narrows
+    # it, an -o outside parentheses joins the tests or a -name pattern has
+    # a bracket or backslash, "f" when a test narrows it.
+    function findstarts(    j, k, t, e, np, P, del, nar, part, alt, dg, ex, prev, pat, r, q, d, scope, unk, pd) {
+        np = 0
+        for (j = i; j <= nw; j++) {
+            t = uq(w[j])
+            if (t ~ /^-[HLPEXsxd]+$/ || t ~ /^-O[0-9]*$/) continue
+            if (t == "-D") { j++; continue }
+            if (t == "-f") { j++; if (j <= nw) P[++np] = w[j]; continue }
+            break
+        }
+        for (; j <= nw; j++) {
+            t = uq(w[j])
+            if (t ~ /^[-!,]/ || t == "\006" || t == "\007" || t == "\005") break
+            P[++np] = w[j]
+        }
+        if (np == 0) P[++np] = "."
+        del = 0; nar = 0; part = 0; alt = 0; dg = 0; ex = 0; prev = ""; unk = 0; pd = 0
+        for (; j <= nw; j++) {
+            t = uq(w[j])
+            if (ex) {
+                if (t == "\005" || (t == "+" && prev == "{}")) ex = 0
+                prev = t; continue
+            }
+            if (t ~ /^-(exec|execdir|ok|okdir)$/) {
+                ex = 1
+                for (k = j + 1; k <= nw; k++) {
+                    e = uq(w[k]); gsub(/\\/, "", e)
+                    if (e == "" || e ~ WRAP || e ~ /^[A-Za-z_][A-Za-z0-9_]*=/ || e ~ /^-/) continue
+                    break
+                }
+                if (k <= nw && base(e) == "rm") del = 1
+            } else if (t == "-delete") del = 1
+            else if (t == "-name" || t == "-iname") {
+                pat = uq(w[j + 1]); j++
+                if (prev != "!" && prev != "-not") {
+                    if (t == "-iname") pat = tolower(pat)
+                    # A bracket or a backslash: whether it matches .git
+                    # is not worked out here.
+                    if (pat ~ /[[\\]/) unk = 1
+                    else if (".git" ~ g2r(pat)) dg = 1
+                }
+                nar = 1
+            } else if (t == "\006") pd++
+            else if (t == "\007") pd--
+            else if ((t == "-o" || t == "-or") && pd <= 0) alt = 1
+            else if (t ~ /^-(mindepth|regextype|fprint|fprint0|fls)$/) j++
+            else if (t ~ /^-(fprintf)$/) j += 2
+            else if (t ~ /^-(printf)$/) j++
+            else if (t ~ /^-(maxdepth|type|xtype)$/) { part = 1; j++ }
+            else if (t ~ /^-(depth|d|xdev|x|mount|follow|noleaf|ignore_readdir_race|noignore_readdir_race|daystart|print|print0|ls|true|a|and|not|warn|nowarn|prune)$/) ;
+            else if (t ~ /^-./) nar = 1
+            prev = t
+        }
+        if (!del) return
+        scope = (dg || (!nar && !part)) ? "a" : (nar && !alt && !unk) ? "f" : "q"
+        for (k = 1; k <= np; k++) {
+            r = P[k]; t = uq(r); q = r
+            if (gsub(/"/, "", q) % 2 || gsub(/'/, "", q) % 2) t = "-"
+            for (j = 1; j <= nd; j++) {
+                d = (t == "~" || t == "") ? (home == "" ? "?" : home) : cdto(D[j], t)
+                if (d == "?") { e = (t == "-" ? r : t); gsub(/\010/, "`...`", e); printf "FU\t%s\n", e }
+                else printf "F\t%s\t%s\t%s\n", d, t, scope
+            }
+        }
     }
     function setdirs(str) { nd = split(str, D, SUBSEP) }
     function dirs(   k, str) { str = D[1]; for (k = 2; k <= nd; k++) str = str SUBSEP D[k]; return str }
@@ -526,6 +654,47 @@ rm_rel_awk() {
     }
     { s = s (NR > 1 ? "\n" : "") $0 }
     END {
+        # NAME=$(mktemp ...), also "$(...)" or `...`, local or export: $NAME
+        # and paths under it are temp until NAME is assigned again. A mark
+        # word before each assignment, \016NAME for a mktemp without a
+        # directory argument and \017NAME for any other, is read in
+        # order below.
+        if (index(s, "mktemp")) {
+            out = ""; rest = s
+            while (match(rest, /[A-Za-z_][A-Za-z0-9_]*\+?=/)) {
+                rs = RSTART; rl = RLENGTH
+                pc = rs > 1 ? substr(rest, rs - 1, 1) : substr(out, length(out), 1)
+                nm = substr(rest, rs, rl - 1); sub(/\+$/, "", nm)
+                af = substr(rest, rs + rl); mk = ""
+                if (pc == "" || pc ~ /[ \t\n;&|(`]/) {
+                    a = af; sub(/^"/, "", a); mk = "\017"
+                    if (a ~ /^(\$\(|`)[ \t]*mktemp([ \t)`]|$)/) {
+                        sub(/^(\$\(|`)[ \t]*mktemp/, "", a)
+                        if (match(a, /[)`]/)) a = substr(a, 1, RSTART - 1)
+                        if (a !~ /\// && a !~ /(^|[ \t])(-p|--tmpdir)/) mk = "\016"
+                    }
+                }
+                out = out substr(rest, 1, rs - 1) (mk == "" ? "" : " " mk nm " ") substr(rest, rs, rl)
+                rest = af
+            }
+            s = out rest
+        }
+        # A backtick command substitution becomes a mark word (\010), so
+        # an rm target or find start path that is one asks and the words
+        # after it stay in the command; its own command follows as a
+        # ( ... ) group. Past a thousand backticks they stay separators.
+        nb = split(s, B, "`")
+        if (nb > 1 && nb < 1000) {
+            s = B[1]; t = ""
+            for (k = 2; k <= nb; k++) {
+                if (k % 2) s = s B[k]
+                else { s = s " \010 "; t = t "\n(" B[k] ")" }
+            }
+            s = s t
+        }
+        # find's own \; ( ) (escaped or quoted) are words, not
+        # separators: \005, \006 and \007.
+        gsub(/\\;|';'|";"/, " \005 ", s); gsub(/\\\(|'\('|"\("/, " \006 ", s); gsub(/\\\)|'\)'|"\)"/, " \007 ", s)
         # One segment per line, its first character the separator before
         # it: \001 for &&, \003 and \004 for ( and ), \002 for the rest.
         gsub(/\n/, "\n\002", s); gsub(/&&/, "\n\001", s); gsub(/\|\||[;&|`]/, "\n\002", s)
@@ -546,7 +715,17 @@ rm_rel_awk() {
             if (mark == "\004" && depth > 0) setdirs(stack[depth--])
             if (nd > 16) { nd = 1; D[1] = "?" }
             nw = split(g, w, /[ \t]+/)
-            i = 1
+            if (index(g, "\016") || index(g, "\017")) {
+                mm = 0
+                for (jj = 1; jj <= nw; jj++) {
+                    wx = w[jj]; c = substr(wx, 1, 1)
+                    if (c == "\016") TV[substr(wx, 2)] = 1
+                    else if (c == "\017") delete TV[substr(wx, 2)]
+                    else w[++mm] = wx
+                }
+                nw = mm
+            }
+            i = 1; fx = 0
             while (i <= nw) {
                 # The command word, without a backslash (\rm): past
                 # wrappers, their options, numbers and durations (nice 5,
@@ -580,20 +759,34 @@ rm_rel_awk() {
                     dd = 0
                     for (; i <= nw; i++) {
                         t = uq(w[i])
+                        if (t == "\005" || (fx && t == "+")) break
+                        if (t == "\010") { printf "V\t%s\n", "`...`"; continue }
                         if (t ~ /[<>]/) { if (t ~ /^[0-9&]*[<>][<>|]*$/) i++; continue }
                         if (!dd && t == "--") { dd = 1; continue }
-                        if (t == "" || (!dd && t ~ /^-/) || t ~ /^[\/~$]/) continue
+                        if (t == "" || (!dd && t ~ /^-/) || t ~ /^[\/~]/) continue
                         for (k = 1; k <= nd; k++) {
-                            if (D[k] == "?") printf "U\t%s\n", t
-                            else printf "R\t%s\t%s\n", norm(D[k] "/" t), t
+                            # A leading $HOME, $TMPDIR, $CLAUDE_PROJECT_DIR,
+                            # $PWD or mktemp variable is known; another
+                            # variable or a command substitution is not.
+                            v = t
+                            if (substr(t, 1, 1) == "$") {
+                                v = lead(lead(lead(t, "HOME", home), "TMPDIR", tmp), "CLAUDE_PROJECT_DIR", root)
+                                v = tvlead(lead(v, "PWD", D[k] == "?" ? "" : D[k]))
+                                if (substr(v, 1, 1) == "$") { printf "V\t%s\n", t; continue }
+                            }
+                            if (substr(v, 1, 1) == "/") printf "R\t%s\t%s\n", norm(v), t
+                            else if (D[k] == "?") printf "U\t%s\n", t
+                            else printf "R\t%s\t%s\n", norm(D[k] "/" v), t
                         }
                     }
                     break
                 }
+                if (c == "find") findstarts()
                 # Another command: one it runs may follow (find -exec rm,
                 # sh -c 'rm ...', eval "cd ...").
                 for (; i <= nw; i++) {
                     t = uq(w[i])
+                    if (t ~ /^(-exec|-execdir|-ok|-okdir)$/) fx = 1
                     if (t ~ /^(-c|eval|-exec|-execdir|-ok|-okdir)$/) { i++; break }
                 }
             }
@@ -601,24 +794,32 @@ rm_rel_awk() {
     }
 AWK
 }
-# rm_inside <path>: 0 when the resolved <path> lies in the project (the
-# root itself included, as `rm -rf .` there is a relative delete), in the
-# repository the session's cwd is in (a worktree outside the project
-# root), or under a temp root.
-_rm_wt=""
-_rm_wt_done=0
-rm_inside() {
+# rm_temp <path>: 0 when the resolved <path> lies under a temp root.
+rm_temp() {
     local p="$1" r
     case "$p" in
         /tmp/?* | /private/tmp/?* | /var/folders/?* | /private/var/folders/?*) return 0 ;;
     esac
     r="${TMPDIR:-}"
     r="${r%/}"
-    [[ -n "$r" && "$r" == /?* && "$p" == "$r"/?* ]] && return 0
-    if [[ "$_rm_wt_done" -eq 0 ]]; then
-        _rm_wt_done=1
-        _rm_wt="$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null)" || _rm_wt=""
-    fi
+    [[ -n "$r" && "$r" == /?* && "$p" == "$r"/?* ]]
+}
+# The top level of the repository the session's cwd is in, once.
+_rm_wt=""
+_rm_wt_done=0
+rm_wt_init() {
+    [[ "$_rm_wt_done" -eq 0 ]] || return 0
+    _rm_wt_done=1
+    _rm_wt="$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null)" || _rm_wt=""
+}
+# rm_inside <path>: 0 when the resolved <path> lies in the project (the
+# root itself included; rm_guarded tells it apart), in the repository the
+# session's cwd is in (a worktree outside the project root), or under a
+# temp root.
+rm_inside() {
+    local p="$1" r
+    rm_temp "$p" && return 0
+    rm_wt_init
     for r in "$LROOT" "$LREAL" "$_rm_wt"; do
         r="${r%/}"
         [[ -n "$r" ]] || continue
@@ -626,27 +827,98 @@ rm_inside() {
     done
     return 1
 }
+# rm_guarded <path>: sets RM_KIND to what deleting the resolved <path>
+# would destroy (#388): "top" for the project root or the top level of
+# the repository the session is in, or a directory above either, "git"
+# for a .git (the directory, or
+# the file of a linked worktree), "hist" for the objects or refs
+# directory of a .git, "" for anything else and anything under a temp
+# root. A last component that is a dot pattern (.*, .g*) counts as .git
+# when it matches .git and a .git is there.
+RM_KIND=""
+rm_guarded() {
+    # <path> is normalized (no trailing slash). Suffix matches only: a
+    # ${p##*/} is quadratic in bash 3.2 on a long path (#231).
+    local p="$1" r b
+    RM_KIND=""
+    rm_temp "$p" && return 0
+    rm_wt_init
+    [[ "$p" == / ]] && RM_KIND=top && return 0
+    for r in "$LROOT" "$LREAL" "$_rm_wt"; do
+        r="${r%/}"
+        [[ -n "$r" ]] || continue
+        [[ "$p" == "$r" || "$r" == "$p"/* ]] && RM_KIND=top && return 0
+    done
+    case "$p" in
+        */.git) RM_KIND=git ;;
+        */.git/objects | */.git/refs) RM_KIND=hist ;;
+        *)
+            # A pattern in the last component; a path longer than PATH_MAX
+            # names nothing.
+            [[ ${#p} -le 4096 && "$p" == */.*[*?[]* ]] || return 0
+            b="${p##*/}"
+            # shellcheck disable=SC2053  # $b is a pattern on purpose
+            case "$b" in
+                .*[*?[]*) [[ .git == $b && -e "${p%/*}/.git" ]] && RM_KIND=git ;;
+            esac
+            ;;
+    esac
+    return 0
+}
 RM_UNKNOWN=""
-if [[ -z "$BLOCKED" ]] && grep -qE '(^|[^[:alnum:]_.-])rm[[:space:]]' <<<"$RMCMD"; then
+RM_HIST=""
+RM_VAR=""
+RM_FIND=""
+if [[ -z "$BLOCKED" ]] && grep -qE '(^|[^[:alnum:]_.-])(rm|find)[[:space:]]' <<<"$RMCMD"; then
     # From the cwd's real path when it resolves: rm_inside knows the
     # project root by both spellings (/tmp and /private/tmp).
     _rm_cwd="$(cd "$CWD" 2>/dev/null && pwd -P)" || _rm_cwd="$CWD"
     _rm_hit=""
-    while IFS=$'\t' read -r _k _p _a; do
+    _find_hit=""
+    while IFS=$'\t' read -r _k _p _a _x; do
         case "$_k" in
+            "$PF "*) parse_failed "${_k#"$PF "}" ;;
             U) [[ -n "$RM_UNKNOWN" ]] || RM_UNKNOWN="$_p" ;;
+            V) [[ -n "$RM_VAR" ]] || RM_VAR="$_p" ;;
+            FU) [[ -n "$RM_FIND" ]] || RM_FIND="$_p, a start path this check cannot resolve" ;;
+            F)
+                # A find from the project root or a .git deletes all of it
+                # when nothing narrows what it selects; a narrowing test
+                # keeps `find . -name '*.tmp' -delete` running.
+                [[ -z "$_find_hit" ]] || continue
+                rm_guarded "$_p"
+                case "$RM_KIND:$_x" in
+                    top:a) _find_hit="the project root, its repository or a directory above them: $_a (resolves to $_p)" ;;
+                    git:a) _find_hit="a repository's .git: $_a (resolves to $_p)" ;;
+                    top:q | git:? | hist:a | hist:q)
+                        [[ -n "$RM_FIND" ]] || RM_FIND="$_a (resolves to $_p), and the tests may select the whole tree or a .git"
+                        ;;
+                esac
+                if [[ -z "$_find_hit" ]] && ! rm_inside "$_p"; then
+                    _find_hit="a start path outside the project and the temp directories: $_a (resolves to $_p)"
+                fi
+                ;;
             R)
+                [[ -z "$_rm_hit" ]] || continue
+                rm_guarded "$_p"
+                case "$RM_KIND" in
+                    top) _rm_hit="the project root, its repository or a directory above them: $_a (resolves to $_p)" ;;
+                    git) _rm_hit="a repository's .git: $_a (resolves to $_p)" ;;
+                    hist) [[ -n "$RM_HIST" ]] || RM_HIST="$_a (resolves to $_p)" ;;
+                esac
                 if [[ -z "$_rm_hit" ]] && ! rm_inside "$_p"; then
-                    _rm_hit="$_a (resolves to $_p)"
+                    _rm_hit="a path outside the project and the temp directories: $_a (resolves to $_p)"
                 fi
                 ;;
         esac
     # $TMPDIR in a cd is temp by its name, as in rule 2: unset here, it
     # resolves to a stand-in under /tmp.
     done < <(RM_CWD="$_rm_cwd" RM_HOME="${HOME:-}" RM_ROOT="$LROOT" RM_TMP="${TMPDIR:-/tmp/TMPDIR}" \
-        awk "$(rm_rel_awk)" <<<"$RMCMD")
+        pawk rm-targets "$(rm_rel_awk)" <<<"$RMCMD" || printf '%s %s %s\n' "$PF" rm-targets "$?")
     if [[ -n "$_rm_hit" ]]; then
-        BLOCKED="Destructive rm command on a path outside the project and the temp directories: $_rm_hit"
+        BLOCKED="Destructive rm command on $_rm_hit"
+    elif [[ -n "$_find_hit" ]]; then
+        BLOCKED="Destructive find deletion from $_find_hit"
     fi
 fi
 
@@ -667,7 +939,7 @@ remote's default branch is allowed."
 # is not inert text).
 FCMD="$COMMAND"
 if [[ "$COMMAND" == *push* ]]; then
-    FCMD="$(printf '%s\n' "$COMMAND" | awk -v mode=f "$INERT_AWK")"
+    FCMD="$(printf '%s\n' "$COMMAND" | pawk git-text -v mode=f "$INERT_AWK")" || parse_failed "git-text $?"
 fi
 # The option ends at a space, the end of the line, or the end of a shell
 # string or command (`bash -c "git push --force"`, `(git push -f)`).
@@ -731,6 +1003,15 @@ ASK=""
 defer_ask() { [[ -n "$ASK" ]] || ASK="$1"; }
 if [[ -n "$RM_UNKNOWN" ]]; then
     defer_ask "this rm names the relative path $RM_UNKNOWN after a cd this check cannot follow, so it cannot tell whether the path is outside the project and the temp directories; confirm it"
+fi
+if [[ -n "$RM_VAR" ]]; then
+    defer_ask "this rm names $RM_VAR, a path that starts with a variable or command substitution this check cannot resolve, so it cannot tell whether the path is the project, a .git or outside the project and the temp directories; confirm it"
+fi
+if [[ -n "$RM_FIND" ]]; then
+    defer_ask "this find deletes from $RM_FIND; confirm it"
+fi
+if [[ -n "$RM_HIST" ]]; then
+    defer_ask "this rm deletes $RM_HIST, the objects or refs of a repository, which hold its history; confirm it"
 fi
 
 # Bulk staging (#71): with policy git.block_bulk_staging on, refuse a
@@ -870,6 +1151,10 @@ git_scan() {
     local asg='^[A-Za-z_][A-Za-z0-9_]*='
     local -a w
     while IFS= read -r seg; do
+        if [[ "$seg" == "$PF "* ]]; then
+            printf '%s\n' "$seg"
+            continue
+        fi
         w=()
         read -r -a w <<<"$seg" || true
         n="${#w[@]}"
@@ -1242,7 +1527,7 @@ git_scan() {
                 printf 'LEASE %s\t%s\n' "$base" "${pos[*]:-}"
             fi
         fi
-    done < <(printf '%s\n' "$FCMD" | awk '
+    done < <(printf '%s\n' "$FCMD" | pawk git-scan '
         # A `...` substitution is an argument this cannot resolve: it
         # stands in as $SUBST, and its own text is scanned as a command.
         { s = $0; inner = ""
@@ -1261,10 +1546,14 @@ git_scan() {
               if (split(seg[k], f, " ") == 0) continue
               t = seg[k]; gsub(/["'"'"']/, "", t)
               if (f[1] == "cd" || f[1] == "pushd" || t ~ /git|HUSKY|LEFTHOOK|SKIP/) print seg[k]
-          } }')
+          } }' || printf '%s %s %s\n' "$PF" git-scan "$?")
     return 0
 }
 GIT_SCAN="$(git_scan)"
+if [[ "$GIT_SCAN" == *"$PF "* ]]; then
+    _pf="${GIT_SCAN#*"$PF "}"
+    parse_failed "${_pf%%$'\n'*}"
+fi
 DESTRUCT="$(awk '/^DESTRUCT / { sub(/^DESTRUCT /, ""); print; exit }' <<<"$GIT_SCAN")"
 if [[ -n "$DESTRUCT" ]]; then
     BLOCKED="$DESTRUCT (discards uncommitted work)"
@@ -1484,11 +1773,12 @@ protected_prefixes() {
     fi
     {
         if [[ -n "$DEGRADED" ]]; then
-            [[ -n "$RAW_EXTRA" ]] && printf '%s\n' "$RAW_EXTRA"
+            [[ -z "$RAW_EXTRA" ]] || printf '%s\n' "$RAW_EXTRA"
         elif [[ -f "$POLICY" ]]; then
             jq -r '(.protected_files.extra // [])[] | select(type == "string")' "$POLICY" 2>/dev/null || true
         fi
-    } | sed -e 's/[*?[].*$//' -e 's:/*$::' | awk 'length($0) > 0' || true
+    } | sed -e 's/[*?[].*$//' -e 's:/*$::' | pawk paths-prefixes 'length($0) > 0' \
+        || printf '%s %s %s\n' "$PF" paths-prefixes "$?"
 }
 # A verb counts after a separator, a path (/bin/rm) or the opening quote of
 # a shell string (sh -c 'rm ...', eval "rm ..."), not of any quoted text
@@ -1538,8 +1828,10 @@ normalize() { printf '%s\n' "$1" | awk -v root="$LROOT" -v rroot="${LREAL:-$LROO
           print }' \
     | tr '[:upper:]' '[:lower:]'; }
 NCMD="$(normalize "$COMMAND")"
-BCMD="$(normalize "$(printf '%s\n' "$COMMAND" | awk -v mode=b "$INERT_AWK")")"
-PCMD="$(normalize "$(printf '%s\n' "$COMMAND" | awk -v mode=p "$INERT_AWK")")"
+_bc="$(printf '%s\n' "$COMMAND" | pawk paths-text -v mode=b "$INERT_AWK")" || parse_failed "paths-text $?"
+BCMD="$(normalize "$_bc")"
+_bc="$(printf '%s\n' "$COMMAND" | pawk paths-text -v mode=p "$INERT_AWK")" || parse_failed "paths-text $?"
+PCMD="$(normalize "$_bc")"
 # A write redirect other than to /dev/null, /dev/std* or a file descriptor.
 WRITE_REDIRECT=1
 grep -q '>' <<<"$(sed -E -e 's#[0-9]*>>?[[:space:]]*/dev/(null|stdout|stderr|tty)##g' \
@@ -1612,8 +1904,8 @@ XP_AWK='
               }
               printf "\n"
           } }'
-_xp="$(awk "$XP_AWK" <<<"$NCMD_DQ")"
-[[ "$_xp" != *'$'* ]] || _xp="$(awk "$XP_AWK" <<<"$_xp")"
+_xp="$(pawk paths-expand "$XP_AWK" <<<"$NCMD_DQ")" || parse_failed "paths-expand $?"
+[[ "$_xp" != *'$'* ]] || _xp="$(pawk paths-expand "$XP_AWK" <<<"$_xp")" || parse_failed "paths-expand $?"
 [[ "$_xp" == "$NCMD_DQ" ]] || PCMD="$PCMD"$'\n'"$_xp"
 # pp_spelled <spelling> <anchored>: set _named, _entered and _redirect when
 # PCMD names <spelling> (or a parent of it) in a change, changes into it, or
@@ -1638,13 +1930,18 @@ pp_spelled() {
         # A parent directory counts only as a whole argument (or with a
         # glob under it) in the same command as the change, so `ls .specify
         # && rm build/x` stays allowed.
-        if [[ "$dir" != "$sp" && "$MUTATES" -eq 1 ]] \
-            && PAT="$TOKEN_START$e(/[^[:space:];&|]*[*?[][^[:space:];&|]*)?/?$TOKEN_END" \
-                MUT="$MUTATE_VERB|$MUTATE_EDIT|$MUTATE_FIND|$MUTATE_INTERP|$MUTATE_TOOL" awk '
+        if [[ "$dir" != "$sp" && "$MUTATES" -eq 1 ]]; then
+            _hit=0
+            PAT="$TOKEN_START$e(/[^[:space:];&|]*[*?[][^[:space:];&|]*)?/?$TOKEN_END" \
+                MUT="$MUTATE_VERB|$MUTATE_EDIT|$MUTATE_FIND|$MUTATE_INTERP|$MUTATE_TOOL" pawk paths-verbs '
                     { n = split($0, part, /&&|\|\||;|&/)
                       for (k = 1; k <= n; k++) if (part[k] ~ ENVIRON["PAT"] && part[k] ~ ENVIRON["MUT"]) hit = 1 }
-                    END { exit !hit }' <<<"$PCMD"; then
-            _named=1
+                    END { exit !hit }' <<<"$PCMD" || _hit=$?
+            if [[ "$_hit" -eq 0 ]]; then
+                _named=1
+            elif [[ "$_hit" -gt 1 ]]; then
+                parse_failed "paths-verbs $_hit"
+            fi
         fi
         [[ "$dir" == */* ]] || break
         dir="${dir%/*}"
@@ -1697,14 +1994,18 @@ dir_name() {
 protected_globs() {
     {
         if [[ -n "$DEGRADED" ]]; then
-            [[ -n "$RAW_EXTRA" ]] && printf '%s\n' "$RAW_EXTRA"
+            [[ -z "$RAW_EXTRA" ]] || printf '%s\n' "$RAW_EXTRA"
         elif [[ -f "$POLICY" ]]; then
             jq -r '(.protected_files.extra // [])[] | select(type == "string")' "$POLICY" 2>/dev/null || true
         fi
-    } | awk '/^[*?[]/' | tr '[:upper:]' '[:lower:]' || true
+    } | pawk paths-globs '/^[*?[]/' | tr '[:upper:]' '[:lower:]' || printf '%s %s %s\n' "$PF" paths-globs "$?"
 }
 while IFS= read -r _pp; do
     [[ -n "$_pp" ]] || continue
+    if [[ "$_pp" == "$PF "* ]]; then
+        parse_failed "${_pp#"$PF "}"
+        continue
+    fi
     _pp="$(tr '[:upper:]' '[:lower:]' <<<"$_pp")"
     _named=0
     _entered=0
@@ -1736,6 +2037,11 @@ while IFS= read -r _pp; do
 done < <(protected_prefixes)
 if [[ "$MUTATES" -eq 1 || "$WRITE_REDIRECT" -eq 1 ]]; then
     PGLOBS="$(protected_globs)"
+    if [[ "$PGLOBS" == *"$PF "* ]]; then
+        _pf="${PGLOBS#*"$PF "}"
+        parse_failed "${_pf%%$'\n'*}"
+        PGLOBS=""
+    fi
     if [[ -n "$PGLOBS" ]]; then
         # A change may touch any argument; a redirect only its target.
         if [[ "$MUTATES" -eq 1 ]]; then
@@ -1819,13 +2125,17 @@ lprot_init() {
     [[ "$_lprot_done" -eq 0 ]] || return 0
     _lprot_done=1
     while IFS= read -r _pp; do
+        if [[ "$_pp" == "$PF "* ]]; then
+            parse_failed "${_pp#"$PF "}"
+            continue
+        fi
         [[ -n "$_pp" ]] && _lprot+=("$(ln_real "$_lroot/$_pp" || printf '%s' "$_lroot/$_pp")")
     done < <(protected_prefixes)
 }
 # One line per ln command: its operands, unquoted (options dropped). ln
 # counts as the command word, after a wrapper (sudo, env, xargs, ...) or
 # an environment assignment, or as the start of an `sh -c` / eval string.
-LN_SEGS="$(printf '%s\n' "$COMMAND" | tr ';&|()' '\n' | awk '
+LN_SEGS="$(printf '%s\n' "$COMMAND" | tr ';&|()' '\n' | pawk links-segs '
     { out = ""; on = 0; prev = ""
       for (i = 1; i <= NF; i++) {
           t = $i; gsub(/["'"'"'\\]/, "", t)
@@ -1838,7 +2148,7 @@ LN_SEGS="$(printf '%s\n' "$COMMAND" | tr ';&|()' '\n' | awk '
           if (t ~ /^-/ || t == "") continue
           out = out (out == "" ? "" : " ") t
       }
-      if (on && out != "") print out }')"
+      if (on && out != "") print out }')" || parse_failed "links-segs $?"
 if [[ -n "$LN_SEGS" ]]; then
     lprot_init
     shopt -s nocasematch
@@ -1884,13 +2194,18 @@ fi
 # heredoc bodies are data and are left out; a word with a variable,
 # substitution or glob is the business of the checks above.
 if [[ "$MUTATES" -eq 1 || "$WRITE_REDIRECT" -eq 1 ]]; then
-    _ocmd="$(printf '%s\n' "$COMMAND" | awk "$(quoted_heredoc_awk)" | awk -v mode=b "$INERT_AWK")"
+    _ocmd="$(printf '%s\n' "$COMMAND" | awk "$(quoted_heredoc_awk)" | pawk links-text -v mode=b "$INERT_AWK")" \
+        || parse_failed "links-text $?"
     _lwords="$({ grep -oE "${WRITE_TO}[^[:space:];&|]+" <<<"$_ocmd" || true; } | sed -E "s/^$WRITE_TO//")"
     if [[ "$MUTATES" -eq 1 ]]; then
         _lwords="$_lwords"$'\n'"$(tr '<>|;&()=,`' '          ' <<<"$_ocmd" | tr -s ' \t' '\n')"
     fi
     shopt -s nocasematch
     while IFS= read -r _a; do
+        if [[ "$_a" == "$PF "* ]]; then
+            parse_failed "${_a#"$PF "}"
+            continue
+        fi
         unquote "$_a"
         _a="$UQ"
         case "$_a" in
@@ -1913,7 +2228,7 @@ if [[ "$MUTATES" -eq 1 || "$WRITE_REDIRECT" -eq 1 ]]; then
                 break 2
             fi
         done
-    done < <(awk 'NF && !seen[$0]++' <<<"$_lwords")
+    done < <(pawk links-words 'NF && !seen[$0]++' <<<"$_lwords" || printf '%s %s %s\n' "$PF" links-words "$?")
     shopt -u nocasematch
 fi
 
@@ -1967,12 +2282,18 @@ grep -qE "$READ_TREE" <<<"$BCMD" && READS_TREE=1
 # Without lib/secrets.sh the command asks whatever it names.
 KCMD="$COMMAND"
 case "$COMMAND" in
-    *ssh* | *scp* | *sftp* | *curl*) KCMD="$(printf '%s\n' "$COMMAND" | awk -v mode=k "$INERT_AWK")" ;;
+    *ssh* | *scp* | *sftp* | *curl*)
+        KCMD="$(printf '%s\n' "$COMMAND" | pawk secrets-text -v mode=k "$INERT_AWK")" || parse_failed "secrets-text $?"
+        ;;
 esac
 if [[ "$SECRETS_LIB" == ok ]]; then
     SECRET_FILE=""
     shopt -s nocasematch
     while IFS= read -r _t; do
+        if [[ "$_t" == "$PF "* ]]; then
+            parse_failed "${_t#"$PF "}"
+            continue
+        fi
         if gates_forbidden_path "$_t"; then
             # A read-only command that names a sensitive directory
             # (`ls ~/.ssh`, `cat ~/.aws/config`) runs: only the directory
@@ -1987,8 +2308,9 @@ if [[ "$SECRETS_LIB" == ok ]]; then
             SECRET_FILE="$_t"
             break
         fi
-    done < <(printf '%s\n' "$KCMD" | tr '<>|;&()=,' '         ' | awk '
-        { for (i = 1; i <= NF; i++) { t = $i; gsub(/["'"'"'`]/, "", t); if (t != "" && !seen[t]++) print t } }')
+    done < <(printf '%s\n' "$KCMD" | tr '<>|;&()=,' '         ' | pawk secrets-words '
+        { for (i = 1; i <= NF; i++) { t = $i; gsub(/["'"'"'`]/, "", t); if (t != "" && !seen[t]++) print t } }' \
+        || printf '%s %s %s\n' "$PF" secrets-words "$?")
     shopt -u nocasematch
     if [[ -n "$SECRET_FILE" ]]; then
         defer_ask "this command names the secret file $SECRET_FILE (${GATES_FORBIDDEN_WHAT:-a forbidden name}); confirm it does not expose a credential"
@@ -1998,14 +2320,130 @@ else
     # large command (#233).
     shopt -s nocasematch
     while IFS= read -r _t; do
+        if [[ "$_t" == "$PF "* ]]; then
+            parse_failed "${_t#"$PF "}"
+            continue
+        fi
         if gates_core_secret "$_t"; then
             defer_ask "this command names the secret file $_t; confirm it does not expose a credential"
             break
         fi
-    done < <(printf '%s\n' "$COMMAND" | tr '<>|;&()=,' '         ' | awk '
-        { for (i = 1; i <= NF; i++) { t = $i; gsub(/["'"'"'`]/, "", t); if (t != "" && !seen[t]++) print t } }')
+    done < <(printf '%s\n' "$COMMAND" | tr '<>|;&()=,' '         ' | pawk secrets-core '
+        { for (i = 1; i <= NF; i++) { t = $i; gsub(/["'"'"'`]/, "", t); if (t != "" && !seen[t]++) print t } }' \
+        || printf '%s %s %s\n' "$PF" secrets-core "$?")
     shopt -u nocasematch
     defer_ask "lib/secrets.sh cannot load, so this command cannot be checked for secret files; run /speckit.gates.doctor"
+fi
+
+# Container mounts (#379): the host side of a bind mount of `docker`,
+# `podman` or `docker-compose` run or create (`-v`/`--volume
+# <host>:<container>[:opts]`, `--mount type=bind,source=<host>`, also
+# `docker compose run -v` and `docker container run`) is what the
+# container can read, whatever the container path or :ro says. A key
+# file there asks; a sensitive directory, or a path in one, is refused.
+# A named volume (no slash) is no host path. The words after the image
+# are read too: a stray `-v` in the container's own command can only add
+# a question or a refusal.
+mounts_awk() {
+    cat <<'AWK'
+    function uq(w) { gsub(/["']/, "", w); return w }
+    function base(w,    n, p) { n = split(w, p, "/"); return n ? p[n] : "" }
+    # The host side of a -v value; "" for a named or anonymous volume.
+    function vhost(v,    n, P) {
+        n = split(v, P, ":")
+        if (n < 2 || P[1] == "") return ""
+        return (P[1] ~ /\// || P[1] ~ /^[.~$]/) ? P[1] : ""
+    }
+    # The source of a --mount value of type bind (or one that names a path).
+    function mhost(v,    n, F, k, typ, src) {
+        n = split(v, F, ","); typ = ""; src = ""
+        for (k = 1; k <= n; k++) {
+            if (F[k] ~ /^type=/) typ = substr(F[k], 6)
+            else if (F[k] ~ /^(source|src)=/) src = substr(F[k], index(F[k], "=") + 1)
+        }
+        if (src == "" || typ == "volume" || typ == "tmpfs") return ""
+        return (typ == "bind" || src ~ /\// || src ~ /^[.~$]/) ? src : ""
+    }
+    BEGIN { WRAP = "^(sudo|doas|env|command|exec|nohup|nice|time|timeout|builtin|then|do|else|elif|if|while|until|!)$" }
+    { s = s (NR > 1 ? "\n" : "") $0 }
+    END {
+        gsub(/&&|\|\||[;&|`()]/, "\n", s)
+        ns = split(s, seg, "\n")
+        for (x = 1; x <= ns; x++) {
+            nw = split(seg[x], w, /[ \t]+/)
+            for (i = 1; i <= nw; i++) {
+                t = uq(w[i])
+                if (t == "" || t ~ WRAP || t ~ /^[A-Za-z_][A-Za-z0-9_]*=/ || t ~ /^-/) continue
+                break
+            }
+            if (i > nw) continue
+            c = base(uq(w[i])); i++
+            if (c != "docker" && c != "podman" && c != "docker-compose") continue
+            on = 0
+            for (; i <= nw; i++) {
+                t = uq(w[i])
+                if (t == "run" || t == "create") { on = 1; i++; break }
+                if (t == "container" || t == "compose") continue
+                if (t ~ /^-/) {
+                    if (t ~ /^(-H|--host|--context|--config|-f|--file|-p|--project-name|--project-directory|--env-file|--profile|-l|--log-level)$/) i++
+                    continue
+                }
+                break
+            }
+            if (!on) continue
+            for (; i <= nw; i++) {
+                t = uq(w[i]); v = ""; m = 0
+                if (t == "--volume" || t ~ /^-[A-Za-z]*v$/) v = uq(w[++i])
+                else if (t ~ /^(-v|--volume)=/) v = substr(t, index(t, "=") + 1)
+                else if (t == "--mount") { v = uq(w[++i]); m = 1 }
+                else if (t ~ /^--mount=/) { v = substr(t, 9); m = 1 }
+                else continue
+                h = m ? mhost(v) : vhost(v)
+                if (h != "") printf "%s\t%s\n", h, v
+            }
+        }
+    }
+AWK
+}
+case "$RMCMD" in
+    *docker* | *podman*)
+        _mhit=""
+        _mask=""
+        while IFS=$'\t' read -r _h _v; do
+            if [[ "$_h" == "$PF "* ]]; then
+                parse_failed "${_h#"$PF "}"
+                continue
+            fi
+            [[ -n "$_h" ]] || continue
+            # The sensitive directories by text, as gates_forbidden_path
+            # reads them; a key file through the secret-name rules.
+            case "/$_h" in
+                */.ssh | */.ssh/* | */.gnupg | */.gnupg/* | */.aws | */.aws/* | */.gcloud | */.gcloud/*)
+                    _mhit="$_h (in $_v)"
+                    break
+                    ;;
+            esac
+            if [[ -z "$_mask" ]]; then
+                if [[ "$SECRETS_LIB" == ok ]]; then
+                    gates_forbidden_path "$_h" && _mask="$_h (${GATES_FORBIDDEN_WHAT:-a forbidden name})"
+                else
+                    gates_core_secret "$_h" && _mask="$_h"
+                fi
+            fi
+        done < <(pawk mounts "$(mounts_awk)" <<<"$RMCMD" || printf '%s %s %s\n' "$PF" mounts "$?")
+        if [[ -n "$_mhit" ]]; then
+            echo "BLOCKED: Container mount of a sensitive directory: $_mhit" >&2
+            echo "Command: $COMMAND" >&2
+            exit 2
+        fi
+        if [[ -n "$_mask" ]]; then
+            defer_ask "this command mounts the secret file $_mask into a container, which can read it whatever the container path or :ro says; confirm it does not expose a credential"
+        fi
+        ;;
+esac
+
+if [[ -n "$PARSE_FAIL" ]]; then
+    ASK="validate-bash could not parse this command for its ${PARSE_FAIL% *} check (exit ${PARSE_FAIL##* }), so that check did not run; confirm it${ASK:+; also: $ASK}"
 fi
 
 # Project-owned rules (#71) run once every shipped rule allowed, so they

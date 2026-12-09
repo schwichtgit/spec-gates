@@ -1722,13 +1722,61 @@ if command -v shellcheck >/dev/null 2>&1; then
     printf 'shellcheck 0.0.1\n' >"$DPS/.tool-versions"
     run_doctor "$DPS" >/dev/null
     has "an enabled linter on PATH differs from the pin: a [rec]" "$DPS" \
-        "but the project pins 0.0.1 — the git hooks use this shell's PATH, so the parity gate fails the next commit"
+        "but the project pins 0.0.1 — the git hooks resolve it the same way, so the parity gate fails the next commit"
     rm -f "$DPS/.tool-versions"
     run_doctor "$DPS" >/dev/null
     lacks "no pin: no [rec]" "$DPS" "resolves to"
 else
     echo "SKIP: linter pin check (no shellcheck on PATH)"
 fi
+
+echo ""
+echo "=== tool manager: mise absent, pending installs (feature 009) ==="
+# A fake mise (tests/lib/fixture.sh) reports what a test puts in its
+# pending and fail files; doctor_path builds a PATH without any mise.
+DMI="$WORKDIR/toolmgr-doctor"
+project "$DMI" '{ "hooks": { "shellcheck": {"include":["**/*.sh"],"orchestrator":"none","severity":"error"} } }' no
+printf 'echo hi\n' >"$DMI/a.sh"
+DMIP="$(cd "$DMI" && pwd -P)"
+MDF="$WORKDIR/toolmgr-fake"
+MDB="$(fx_fake_mise "$MDF")"
+doctor_path "$WORKDIR/path-nomise"
+mise_doctor() { # <PATH> -> exit code; output in $DMI/out.txt
+    local rc=0
+    PATH="$1" CLAUDE_PROJECT_DIR="$DMI" bash "$DMI/.specify/gates/doctor.sh" >"$DMI/out.txt" 2>&1 || rc=$?
+    echo "$rc"
+}
+RC_NOCFG="$(mise_doctor "$MDB:$WORKDIR/path-nomise")"
+lacks "no mise config: doctor says nothing about mise" "$DMI" "mise"
+expect "no mise config: mise is never called" "$([[ -f "$MDF/calls" ]] && echo called || echo none)" none
+printf '[tools]\nshellcheck = "0.9.0"\n' >"$DMI/mise.toml"
+expect "mise config without mise: the exit code is unchanged" "$(mise_doctor "$WORKDIR/path-nomise")" "$RC_NOCFG"
+has "mise config without mise: a [rec] names the PATH fallback" "$DMI" \
+    "  [rec] mise.toml declares the project's toolchain, but mise is not installed: the gates resolve prettier, markdownlint-cli2, shellcheck and node from node_modules/.bin and PATH instead"
+has "a missing tool the mise config declares: the install step is mise install" "$DMI" \
+    "[MISSING] shellcheck (shellcheck) — enabled in policy but not installed; the gate fails at git and ci, and is skipped at agent (install it: mise install)"
+printf 'shellcheck@0.9.0\nnode@22.1.0\n' >"$MDF/pending"
+expect "pending installs: the exit code is unchanged" "$(mise_doctor "$MDB:$WORKDIR/path-nomise")" "$RC_NOCFG"
+has "pending installs: a [rec] names each and mise install" "$DMI" \
+    "  [rec] mise has pending installs (shellcheck@0.9.0, node@22.1.0): the first gate that runs one installs it on the spot, and the time counts against the gate or accept block — run mise install"
+expect "the dry run is asked from the project root" \
+    "$(grep -c "^$DMIP install --dry-run\$" "$MDF/calls" || true)" 1
+rm -f "$MDF/pending"
+mise_doctor "$MDB:$WORKDIR/path-nomise" >/dev/null
+has "nothing pending: an [ok] line for mise" "$DMI" "  [ok]  mise (mise.toml resolves the gates' tools; nothing pending to install)"
+lacks "no node on PATH, none from mise: a [rec] for node" "$DMI" "  [ok]  node"
+printf '#!/bin/sh\necho v22.1.0\n' >"$MDF/tools/node"
+chmod +x "$MDF/tools/node"
+mise_doctor "$MDB:$WORKDIR/path-nomise" >/dev/null
+has "no node on PATH, mise resolves one: node is ok" "$DMI" "  [ok]  node (to install pinned linters via npm ci)"
+rm -f "$MDF/tools/node"
+printf 'mise ERROR Config files in %s/mise.toml are not trusted.\n' "$DMIP" >"$MDF/fail"
+mise_doctor "$MDB:$WORKDIR/path-nomise" >/dev/null
+has "a failed dry run: a [rec] with mise's message" "$DMI" \
+    "  [rec] mise could not check for pending installs: mise ERROR Config files in $DMIP/mise.toml are not trusted."
+lacks "a failed dry run is not read as nothing pending" "$DMI" "nothing pending to install"
+rm -f "$MDF/fail"
+fx_cleanup "$DMI"
 
 echo ""
 [[ "$SKIPPED" -gt 0 ]] && echo "$SKIPPED healthy-fixture case(s) skipped: this host lacks tools doctor requires."

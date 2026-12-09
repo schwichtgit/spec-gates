@@ -48,7 +48,9 @@ spec-gates uses four of them:
   recognized as that file. A path whose links it cannot resolve (a loop)
   asks.
 - `PreToolUse(Bash)` → `validate-bash.sh`: refuses destructive commands
-  (`rm` of root, home or a path outside the temp directories, read from
+  (`rm` of root, home, the project root, a `.git` or a path outside the
+  temp directories, also through `find -delete` or `find -exec rm`,
+  read from
   the command without its data: quoted heredoc bodies not fed to a shell,
   literal commit messages and `gh` bodies, redirect targets; a relative
   target counts as the path it resolves to, see "Relative `rm` targets";
@@ -190,15 +192,49 @@ refused when it lies outside the project root, the repository the
 session's working directory is in (a worktree elsewhere) and the temp
 directories. So `cd /var && rm -rf data` and `rm -rf ../../data` are
 refused like `rm -rf /var/data`, while `cd src && rm -rf build` runs.
+A target that resolves to the project root, the top level of the
+session's repository, a directory above either, or a `.git` (a
+directory, or the `.git` file of a linked worktree) is refused as well:
+`rm -rf .`, `rm -rf ../<project>`, `cd .. && rm -rf <project>`,
+`rm -rf ..` from a subdirectory and `rm -rf .git/` delete the project or
+its history. A dot pattern counts as `.git` when it matches an existing one
+(`rm -rf .*` or `rm -rf ../.*` where a `.git` is). Under a `.git`, the
+`objects` and `refs` directories ask; anything else there, such as
+`rm -f .git/index.lock`, runs. In the temp directories all of this is
+allowed.
 After `cd <dir>;` without `&&` both directories count, since the `cd`
 may have failed. A `cd` the hook cannot follow (`cd "$D"`, `cd -`,
 `popd`, a quoted name with a space) makes a later relative target ask.
-The limits: paths are resolved as text, so a symlink is not followed; a
-target that starts with a variable (`rm -rf "$D/x"`) is not resolved;
+A target that starts with `$PWD` (the directory the `rm` runs in),
+`$CLAUDE_PROJECT_DIR`, `$HOME` or `$TMPDIR` is resolved like a literal
+path, so `rm -rf "$PWD"` at the project root is refused. So is a
+variable assigned from `mktemp` earlier in the same command
+(`d=$(mktemp -d)`, also quoted, in backticks, or after `local` or
+`export`) until it is assigned again: it counts as a path in the temp
+directories, unless `mktemp` was given a directory (`-p`, `--tmpdir` or
+a template with a `/`). A target that starts with any other variable or
+a command substitution (`rm -rf "$D/x"`, `rm -rf "$(mktemp -d)"`) asks.
+The limits: paths are resolved as text, so a symlink is not followed;
 and `rm` is read as the command word, behind a wrapper such as `sudo`,
 after `find -exec` or `xargs`, and at the start of an `sh -c` or `eval`
 string. Scratch work belongs under `mktemp -d`, where deleting is
-allowed.
+allowed: `d=$(mktemp -d) && ... && rm -rf "$d"` runs.
+
+A `find` that deletes (`-delete`, or `-exec rm` and its `-execdir`,
+`-ok` and `-okdir` forms) is read as an `rm` of the paths it starts
+from, resolved the same way. A start path outside the project, its
+repository and the temp directories is refused
+(`find .. -name x -exec rm -rf {} +`, `find / -name x -delete`). From
+the project root or a `.git`, a `find` whose tests do not narrow what it
+selects is refused: no test, only options such as `-mindepth`, or a
+`-name` that matches `.git` (`find . -delete`,
+`find . -name '*' -delete`). One narrowed only by `-type` or
+`-maxdepth`, one with an `-o` outside parentheses, one whose `-name`
+pattern has a bracket or backslash, and a narrowed `find` in a `.git`
+ask. In-project cleanup such as `find . -name '*.tmp' -delete`,
+`find . \( -name '*.pyc' -o -name '*.pyo' \) -delete` or
+`find build -exec rm -f {} +` runs. A start path the hook cannot resolve
+(`find "$D" -delete`, a backtick substitution) asks.
 
 **Key files without a prompt.** A command that names a key file
 (`*.pem`, `*.key`, `id_rsa*` and the rest of the forbidden-name list)
@@ -227,8 +263,16 @@ comment, puts a variable or an option it does not know before the key
 variable, a glob or a brace (`-i $HOME/.ssh/k.pem`, `-i *.pem`; `~/` is
 fine), or gives the key another way (`-o "IdentityFile k.pem"`,
 `curl --cert=...`, `curl --cacert ca.crt`, anything after curl's `--`).
-Docker commands are judged as before: `docker run -v ./app.key:/run/app.key`
-asks. Without `lib/secrets.sh` the hook asks about every command.
+A container mount is judged by its host side, the file the container
+can read, whatever the container path or `:ro` says (#379): for
+`docker`, `podman` or `docker-compose` `run` or `create` (also
+`docker compose run` and `docker container run`), the host side of
+`-v`/`--volume <host>:<container>[:opts]` and the source of
+`--mount type=bind,source=<host>` asks when it is a key file
+(`docker run -v ~/k.pem:/k:ro`), and is refused when it is `~/.ssh`,
+`~/.gnupg`, `~/.aws` or `~/.gcloud` or a path in one. A named volume
+(`-v data:/var/lib/data`) is no host path. Without `lib/secrets.sh` the
+hook asks about every command, and still refuses those directories.
 
 Three setups name no key on the command line and so never ask:
 
@@ -237,15 +281,19 @@ Three setups name no key on the command line and so never ask:
   `scp out.tar build-box:/tmp/`;
 - a compose file: declare the bind mount of a key or licence file in
   `compose.yaml` (`volumes: ["./keys/app.key:/run/app.key:ro"]`) and run
-  `docker compose up -d`, instead of `docker run -v <key>:<path>`;
+  `docker compose up -d`, instead of `docker run -v <key>:<path>`, which
+  asks even read-only;
 - fixtures that are not secrets: name them `*.example`, `*.sample` or
   `*.template` (`server.key.example`), which every boundary allows.
 
 **The Bash checks are heuristics.** `validate-bash.sh` reads the command
 text, not what the shell will run. It recognises the common spellings
 listed above, blocks where a match is certain and asks where it is not,
-but it cannot parse every shell form. The git hooks and the CI boundary
-(`pre-commit`, `commit-msg`, `pr-check.sh`) are the enforcement backstop.
+but it cannot parse every shell form. A parse step that fails (an awk
+error on an input it cannot read) asks, naming the step, instead of
+letting the checks behind it see nothing. The git hooks and the CI
+boundary (`pre-commit`, `commit-msg`, `pr-check.sh`) are the enforcement
+backstop.
 
 **The Stop hook does not fail closed.** When `verify.sh` cannot run (no
 jq, no git, no policy), `verify-quality.sh` lets the session end and says
@@ -283,13 +331,42 @@ afterwards passed here and failed the same check in CI. `git add` the
 rest, or stash it (`git stash push --keep-index`), and commit again. A
 partial commit of one file (`git add -p`, `git commit -p`) is exactly
 this case; `git commit -a` and `git commit <paths>` take the tree copy of
-what they commit and are not affected. The index itself is not gated.
-Other differences stay a warning, because an untracked file can still
+what they commit and are not affected. Other differences stay a warning, because an untracked file can still
 fail a clean commit: for tracked changes the commit leaves out (for
 `git commit -a` and `git commit <paths>` too) and untracked files that
 are not ignored, `pre-commit` prints `gates: warning: the gate judges the
 working tree, not this commit: ...` with the counts, and names the paths
 on the lines below it (the first five of each kind, then `and N more`).
+
+**Gating the index (`git.gate_index`, opt-in).** With
+`"git": { "gate_index": true }` the run judges the commit instead of the
+working tree: `pre-commit` writes the tree of the index git hands it
+(`git write-tree` of a copy, so the temporary index of `git commit -a`
+and `git commit <paths>` counts and the real one is never written),
+checks it out into a temporary linked worktree outside the project
+(`mktemp -d`, so under `$TMPDIR`) whose `HEAD` is the current `HEAD`, and
+runs `verify.sh --boundary git` there. A partial commit (`git add -p`) is
+then judged on what it commits, so the refusal above and the working-tree
+warning do not apply. Everything runs in the checkout, including project
+gates, the custom command and spec accept blocks: they judge what is
+committed, as CI does on its fresh checkout. `GATES_GIT_INDEX_FILE` names
+the checkout's index, so `git diff --cached` there lists exactly the
+commit's files. The checkout carries what the commit does not: the
+runtime files under `.specify/gates` that the tree lacks (many projects
+ignore the projected runtime) and the project's top-level
+`node_modules`, one link per entry in a real directory, so the walk and
+project gates find the installed tools; without an install a
+policy-enabled linter fails, as it does in place. Nothing else untracked
+or ignored is there: a nested `node_modules`, a `.venv` or build output
+a gate needs is absent, as in CI before its install step. The run's
+attestation and kept output (`.specify/gates/output/`) are carried back
+into the project, and the checkout and its worktree registration are
+removed on every exit, an interrupt included. The working tree, the index
+and the stash are never touched. The `hooks.local.d/pre-commit` rules
+still run in the project. Submodule contents are not checked out, and
+checkout filters (Git LFS smudge, for example) run as in any checkout.
+The added cost is the checkout itself: about 0.6 seconds per commit on
+the spec-gates repository (223 files), against a 30-second walk.
 `commit-msg` enforces Conventional Commits and refuses
 AI-isms, emoji (anywhere in the message, not only the subject; comment
 lines and the scissors section are dropped first), AI branding and
@@ -1115,6 +1192,10 @@ sandbox:
 - `staged` stages a file, changes it in the working tree and commits:
   the pre-commit hook must refuse, since the gate would judge the tree
   copy while the commit takes the staged one;
+- `index` does the same with `git.gate_index` on: a Markdown file staged
+  unformatted and formatted in the tree afterwards must be refused by the
+  prettier gate run on the staged tree, not by the refusal above (skipped
+  when prettier is not installed, a gap when the policy enables it);
 - `spec`, `errexit` and `contract` are described with their gates below.
 
 Hooks run by path, as Claude Code runs them, so their shebang picks the
@@ -1188,6 +1269,18 @@ tool gates and before `parity`:
    may pass. A block that needs build output writes it to
    `"$(mktemp -d)"` and reads it from there. That dependence on leftover
    state is why ignored files are part of the check at all.
+   Ignored files are not read: a walk compares each one's ctime with a
+   marker taken before the block, and the names under the ignored
+   directories are compared, so an entry the block created or deleted
+   is named itself. The names are listed in full only for a block that
+   takes its own before-snapshot (the first of a run, one after a block
+   that failed before its after-snapshot, and every block while a
+   covering script or a timeline file inside the project writes between
+   blocks); any other block lists
+   again only an ignored directory under which the walk finds a
+   newer ctime than the last listing's marker, since creating, deleting
+   or renaming an entry moves the ctime of the directory that holds it,
+   and ctime cannot be set back (#395).
    The gate sees that an ignored file changed while a block ran, not who
    changed it: a tool the session left running (an infrastructure tool
    writing its state file, a build cache) looks the same as the block's
@@ -1737,6 +1830,33 @@ naming each source and version; the run does not pick one. A mise file
 the gate cannot read (an unterminated string, a malformed table header, a
 line that is no `key = value`) fails it naming `file:line`. The reader
 is a small TOML subset in awk, so spec-gates adds no dependency for it.
+
+A pin only helps if the boundary runs the pinned tool. Agent and hook
+shells often lack an activated tool manager, so a project that pins its
+toolchain with mise got whatever was first on PATH. When the project root
+has a `mise.toml` or `.mise.toml` and mise is on PATH, the gates ask mise
+where each tool is (`mise which <tool>`, from the project root, standard
+input closed) and run that binary:
+
+| Tool              | Order                                    |
+| ----------------- | ---------------------------------------- |
+| prettier          | `node_modules/.bin`, mise, PATH          |
+| markdownlint-cli2 | `node_modules/.bin`, mise, PATH          |
+| shellcheck        | mise, a PATH shellcheck, the npm wrapper |
+| node              | mise, PATH                               |
+
+The npm tools keep their lockfile-pinned `node_modules` copy first, as
+`mise exec --` would, and run with the node mise resolves first on PATH;
+the post-edit formatter resolves the same way. Whatever mise cannot answer
+for (a tool it does not declare or has not installed, an untrusted config,
+no mise at all) resolves as before, and the parity gate still fails a
+fallback that drifts from an exact pin; a drift from a mise pin names
+`mise install`. The other mise config locations above are pin sources
+only, and `.tool-versions` never routes resolution through a tool
+manager. Doctor reports a root mise config without mise, the tools mise
+would install (`mise install --dry-run`: the first gate that runs one
+would install it on the gate's time) and a dry run that fails, each as a
+`[rec]`.
 
 ### Out of the project's lint scope
 
