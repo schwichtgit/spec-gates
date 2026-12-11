@@ -4,7 +4,8 @@ Entities from [spec.md](spec.md), shapes from [research.md](research.md).
 Record format: [contracts/record.md](contracts/record.md). Flags and list
 output: [contracts/verify-cli.md](contracts/verify-cli.md). Policy keys:
 [contracts/policy-evidence.md](contracts/policy-evidence.md). Pipelines:
-[contracts/ci-projection.md](contracts/ci-projection.md).
+[contracts/ci-projection.md](contracts/ci-projection.md). Agent reuse:
+[contracts/agent-reuse.md](contracts/agent-reuse.md).
 
 ## Input set (computed, never stored)
 
@@ -43,8 +44,32 @@ listed file cannot be read.
 ## Evidence (`--evidence <file>`)
 
 One attestation line of the default branch. Usable when `v == 1`,
-`boundary == "ci"`, `exit == 0`, `commit` is an ancestor of `HEAD`, and
-`policy_sha256` and `runtime_version` equal this run's (R8).
+`boundary == "ci"`, `exit == 0`, `commit` is present (reported, not
+compared: no ancestry rule, decision (b)), `policy_sha256` and
+`runtime_version` equal this run's, and the run is a pull or merge
+request pipeline (R8).
+
+## Reuse state (`git rev-parse --git-path gates/agent-reuse.json`)
+
+Written by a passing agent run when `reuse_at` names `agent`; read only
+at the agent boundary (R17, contracts/agent-reuse.md).
+
+| Field             | Type                                | Rule                                                             |
+| ----------------- | ----------------------------------- | ---------------------------------------------------------------- |
+| `v`               | 1                                   |                                                                  |
+| `kind`            | `"gates-agent-reuse"`               |                                                                  |
+| `boundary`        | `"agent"`                           | any other value: not used                                        |
+| `exit`            | 0                                   | written only after exit 0; a run exiting 2 or 3 removes the file |
+| `fingerprint`     | hex string                          | must equal this run's for whole-run reuse                        |
+| `policy_sha256`   | hex string                          | audit (also inside the fingerprint)                              |
+| `runtime_version` | string or null                      | audit (also inside the fingerprint)                              |
+| `ts`              | UTC timestamp                       | the time of the pass, reported                                   |
+| `gates[]`         | `{name, result, ts, input_sha256?}` | names reported as reused; hashes for per-gate reuse              |
+| `blocks[]`        | `{feature, task, ordinal, result}`  | reported as reused, only with the whole run                      |
+
+The fingerprint (R17) covers the temporary-index tree of tracked and
+untracked, not ignored files, the effective policy hash, the runtime
+version and each enabled walk tool's binname, version and resolved path.
 
 ## Attestation additions (all optional, `v` stays 1)
 
@@ -60,6 +85,9 @@ One attestation line of the default branch. Usable when `v == 1`,
 | block entry | `text_sha256`   | string                                         | every evaluated block            |
 | block entry | `declared_skip` | adds `mr`                                      | a block covered at `mr`          |
 | block entry | `evidence`      | `{kind:"default-branch", commit, ts}`          | a block covered at `mr`          |
+| gate, block | `result`        | adds `reused`                                  | a reused item, agent only        |
+| gate, block | `reused`        | `{ts, result}`                                 | a reused item, agent only        |
+| top level   | `reuse`         | `{fingerprint, ts}`                            | a run reused whole, agent only   |
 
 ## Gate lifecycle in a verdict
 
@@ -70,16 +98,21 @@ gate in policy --(record rejected or absent)---------------------> run
 at mr: skip_at has mr --(evidence usable, entry pass, same hash)--> skipped, declared_skip=mr, evidence
 at mr: skip_at has mr --(anything else)--------------------------> (as above: record or run)
 at ci: skip_at mr ignored
+at agent: reuse_at has agent --(fingerprint equal to a passing state)--> reused (every gate and block)
+at agent: reuse_at has agent --(fingerprint differs, gate hash equal)--> reused (User Story 7; never a block)
+at agent: reuse_at has agent --(anything else)-------------------------> run
 ```
 
 ## Boundary table
 
-| Rule                              | agent | git  | mr                            | ci       |
-| --------------------------------- | ----- | ---- | ----------------------------- | -------- |
-| `GATES_POLICY_FILE` applies       | yes   | no   | no                            | no       |
-| missing tool fails                | no    | yes  | yes                           | yes      |
-| lock: skip or wait                | skip  | wait | wait                          | wait     |
-| output secret-scanned and logged  | no    | no   | yes                           | yes      |
-| `skip_at` / `spec.cover.at` apply | yes   | yes  | with evidence only            | never    |
-| records accepted (`--records`)    | no    | no   | yes                           | yes      |
-| parity extra rule                 |       |      | no skip or cover w/o evidence | no cover |
+| Rule                              | agent                        | git       | mr                                       | ci                  |
+| --------------------------------- | ---------------------------- | --------- | ---------------------------------------- | ------------------- |
+| `GATES_POLICY_FILE` applies       | yes                          | no        | no                                       | no                  |
+| missing tool fails                | no                           | yes       | yes                                      | yes                 |
+| lock: skip or wait                | skip                         | wait      | wait                                     | wait                |
+| output secret-scanned and logged  | no                           | no        | yes                                      | yes                 |
+| `skip_at` / `spec.cover.at` apply | yes                          | yes       | with evidence only                       | never               |
+| records accepted (`--records`)    | no                           | no        | yes                                      | yes                 |
+| `reuse_at` applies (agent reuse)  | yes                          | never     | never                                    | never               |
+| content hash computed             | with reuse_at (User Story 7) | no        | yes                                      | yes                 |
+| parity extra rule                 |                              | no reused | no skip or cover w/o evidence; no reused | no cover; no reused |

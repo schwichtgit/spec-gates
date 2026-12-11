@@ -4,7 +4,8 @@ Runnable checks that the feature works end to end. Flags are in
 [contracts/verify-cli.md](contracts/verify-cli.md), records and evidence in
 [contracts/record.md](contracts/record.md), keys in
 [contracts/policy-evidence.md](contracts/policy-evidence.md), pipelines in
-[contracts/ci-projection.md](contracts/ci-projection.md).
+[contracts/ci-projection.md](contracts/ci-projection.md), agent reuse in
+[contracts/agent-reuse.md](contracts/agent-reuse.md).
 
 ## Prerequisites
 
@@ -86,8 +87,13 @@ echo b >src/a.txt
 verify.sh --boundary mr --evidence .git/evidence.json   # exit 2, input hash differs
 ```
 
-Also: `git checkout` an older commit than the evidence's and run at `mr`:
-"not an ancestor"; edit the policy: "policy differs". Canaries:
+Also, a merge request behind the default branch still uses the evidence
+(no ancestry rule, research R8): restore `src/a.txt`, `rm .git/fail-unit`,
+run `--boundary ci` and keep its line as the evidence, then `git checkout
+-q HEAD~1` (behind the evidence's commit, same `src/`), `touch
+.git/fail-unit` and run at `mr` with the evidence: exit 0, `unit` skipped
+naming the evidence's commit. Edit the policy: "policy differs".
+Canaries:
 `canary.sh --only record`, `--only evidence`, `--only covered` all blocked.
 
 ## 6. Fetch in CI (Story 5)
@@ -99,3 +105,29 @@ Also: `git checkout` an older commit than the evidence's and run at `mr`:
 - With a stub `curl` likewise for `fetch-evidence.sh gitlab`.
 - Doctor on a `--mr` pipeline whose ci job keeps no artifact: the `[rec]`
   line about evidence.
+
+## 7. Reuse at the agent boundary (Stories 6 and 7)
+
+Add `"reuse_at": ["agent"]` to `verify-quality` and a second project gate
+`docs` (`"command": "echo x >>.git/docs-runs"`, `"inputs": ["docs/**"]`).
+
+```sh
+verify.sh --boundary agent        # exit 0, runs everything, writes the state
+verify.sh --boundary agent        # exit 0, nothing runs: [reused] for each gate
+verify.sh --boundary git          # runs everything (git never reads the state)
+echo b >src/a.txt
+touch .git/fail-unit
+verify.sh --boundary agent        # exit 2: the change runs everything
+verify.sh --boundary agent        # exit 2 again: a failed run removed the state
+```
+
+- After the second run `.git/unit-runs` did not grow, and the attestation
+  holds `result: "reused"` entries with the first run's time.
+- `git status` and `git diff --cached` are unchanged by a run (the user's
+  index is never written).
+- Corrupt the state (`echo x >"$(git rev-parse --git-path
+gates/agent-reuse.json)"`): the next run says `reuse: state unreadable`
+  and runs everything.
+- Story 7: after a pass, edit only `docs/x.md`: `docs` runs, `unit` is
+  reported as reused, and every accept block runs.
+- Canary: `canary.sh --only reuse` blocked.
