@@ -25,7 +25,7 @@ authoritative version; the short form:
   naming `file:line`, never a silent skip.
 - **Provable enforcement** — a new gate class ships with attestation output,
   a canary that proves it still blocks, and test-suite coverage.
-- **One policy, three boundaries** — agent, git, and CI all route through
+- **One policy, every boundary** — agent, git, and CI all route through
   `verify.sh`; never re-implement a check in a boundary. CI runs the whole
   policy; an earlier boundary may skip only what the policy declares, and
   reports each skip by name.

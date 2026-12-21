@@ -6,7 +6,7 @@ surface: policy
 ref: attestation.parity
 expect: error
 tags: [architecture, all-projects, posture/security-hardened]
-provenance: "spec-gates constitution v1.1.0 (2026): one policy, three boundaries; CI runs the full policy; parity verified"
+provenance: "spec-gates constitution v1.1.1 (2026): one policy, every boundary; CI runs the full policy; parity verified"
 ---
 
 A single policy file is the source of enforcement truth, and the same entry

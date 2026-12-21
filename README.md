@@ -21,7 +21,7 @@ Extracted from
 (now EOL), whose spec-authoring half was superseded by Spec Kit and whose
 enforcement half lives on here.
 
-## One policy, three boundaries
+## One policy, every boundary
 
 ```text
                     .specify/gates/policy.json
