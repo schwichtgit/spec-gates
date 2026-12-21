@@ -5,7 +5,7 @@ description: "Infer a quality policy from the repo, project the enforcement runt
 # Initialize Quality Gates
 
 Set up deterministic quality enforcement for this Spec Kit project. After
-this command completes, the same policy is enforced at three boundaries:
+this command completes, the same policy is enforced at every boundary:
 
 1. **Agent boundary** — Claude Code hooks block protected-file edits and
    dangerous bash calls, auto-format on edit, and refuse to end a session
