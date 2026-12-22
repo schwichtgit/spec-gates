@@ -16,13 +16,15 @@ fixture). Every policy in a block gives each hook a `severity`. Exit codes:
 0 green, 1 invalid policy, usage or internal error, 2 a gate failed.
 
 **Organization**: by user story; US1 alone is PR 1, US2 PR 2, US3 and US4
-together PR 3, US5 PR 4, polish last.
+together PR 3, US5 PR 4, US6 PR 5 (independent; it may ship first), US7
+PR 6, polish last. Tasks T048 onward were appended for US6 and US7
+(maintainer decision (e), 2026-12-09); T047 stays the last task.
 
 ## Format: `[ID] [P?] [Story] Description`
 
 - **[P]**: can run in parallel (different files, no dependency on an
   unfinished task)
-- **[Story]**: US1 to US5
+- **[Story]**: US1 to US7
 - Paths are repository-relative; the runtime is `extension/runtime/`
 
 ---
@@ -57,7 +59,7 @@ together PR 3, US5 PR 4, polish last.
 - [ ] T009 [US1] Argument parsing in `extension/runtime/verify.sh` per contracts/verify-cli.md: `--only <gate>`, `--record <file>`, `--records <dir>`, `--list-gates`; every combination the table refuses exits 1 before any gate runs (and before the lock), with the `--json` refusal object; the usage text lists the new forms
 - [ ] T010 [US1] `--only` in `extension/runtime/verify.sh`: after validation and the lock, run only the named gate through the existing dispatch (a walk tool through `run_gate` with formatter-dispatch, a task, custom or project gate through its own path); skip the contract, spec and parity sections; write no attestation line; exit with the gate's outcome; an unknown name or `contract`, `spec`, `parity` is refused (exit 1)
 - [ ] T011 [US1] `--record` in `extension/runtime/verify.sh` and `lib/evidence.sh` (`gates_record_write`): refuse a non-recordable gate before it runs, naming why; after the gate, compute `input_sha256` and write the record of contracts/record.md (mkdir -p of its directory, temp file and `mv`), whatever the result; a write failure warns and keeps the gate's exit code
-- [ ] T012 [US1] Attestation fields in `extension/runtime/verify.sh` (`att_gate` and the record builder): top-level `commit` and `run`; `input_sha256` on every recordable gate's entry at `ci` and `mr` (no hashing at agent, git or without `--boundary`); optional `evidence` on an entry; extend `specs/001-provable-enforcement-gate/contracts/attestation-record.schema.json` with `commit`, `run`, `input_sha256`, `evidence` (both kinds) as optional properties
+- [ ] T012 [US1] Attestation fields in `extension/runtime/verify.sh` (`att_gate` and the record builder): top-level `commit` and `run`; `input_sha256` on every recordable gate's entry at `ci` and `mr` (no hashing at git or without `--boundary`; at agent only when `reuse_at` names `agent`, for per-gate reuse, T057); optional `evidence` on an entry; extend `specs/001-provable-enforcement-gate/contracts/attestation-record.schema.json` with `commit`, `run`, `input_sha256`, `evidence` (both kinds) as optional properties
 - [ ] T013 [US1] `--records <dir>` in `extension/runtime/verify.sh` and `lib/evidence.sh` (`gates_records_load <dir>` into one JSON object keyed by gate, `gates_record_accept <gate> <hash>` returning the accepted record or the reason, rules 1 to 8 of contracts/record.md): before running each recordable gate of the verdict, accept its record if it passes every rule and record the gate from it (result, tool fields and counts from `entry`, `duration_s: 0`, `evidence.kind: "record"`), with report detail `accepted from record (job run <run>, <n>s)`; otherwise print `record for <gate> not used: <reason>` and run the gate; a missing directory or no records is one notice; a record for a gate outside the gate set is named once
 - [ ] T014 [US1] Parity in `extension/runtime/verify.sh`: an entry with `evidence.kind == "record"` counts as run in the gate-set check (`gates_declared_not_run`) and its `bin`, `version`, `pinned` take part in the pin comparison and `PIN_TOOLS`, as a run gate's do
 - [ ] T015 [US1] In `gates_contract_deviations` (`extension/runtime/lib/contract.sh`): `inputs` added on a gate is weakened ("gate made reusable"), changed is changed, removed is strengthened (contracts/policy-evidence.md)
@@ -202,14 +204,14 @@ usable evidence and a matching content hash; parity proves it; canary
 
 **Independent Test**: quickstart section 5.
 
-- [ ] T029 [US4] `--evidence <file>` in `extension/runtime/verify.sh` and `lib/evidence.sh` (`gates_evidence_load <file> <root>`: rules 1 to 6 of contracts/record.md's evidence table; sets the usable evidence or the one reason, printed once in the report and carried in `--json` in the top-level `notes` array of contracts/verify-cli.md); a missing file is a notice, not a refusal
+- [ ] T029 [US4] `--evidence <file>` in `extension/runtime/verify.sh` and `lib/evidence.sh` (`gates_evidence_load <file> <root>`: rules 1 to 5 of contracts/record.md's evidence table (no ancestry rule: `commit` must be present and is reported, never compared, research R8); sets the usable evidence or the one reason, printed once in the report and carried in `--json` in the top-level `notes` array of contracts/verify-cli.md); a missing file is a notice, not a refusal
 - [ ] T030 [US4] `gates_declared_skip` in `extension/runtime/lib/policy.sh` accepts `mr` only through a new caller-supplied check: at `mr` it returns "skip" only when the item's declaration names `mr` and `gates_evidence_gate_passed <gate> <hash>` (`lib/evidence.sh`) holds; the reason reads `skipped by declaration at mr (evidence <short commit>)`; `ci` and `none` still never skip; update its comment block
 - [ ] T031 [US4] Project gates at `mr` in `extension/runtime/verify.sh`: a gate whose `skip_at` names `mr` is skipped with `declared_skip: "mr"` and `evidence: {kind: "default-branch", commit, ts}` when T030 says so; otherwise it runs (after the record check of T013), with `no evidence for <gate>: <why>` in the report
 - [ ] T032 [US4] Blocks at `mr` in `extension/runtime/lib/spec-gate.sh`: add `text_sha256` (SHA-256 of the block file) to every block entry; at `mr`, ask the covering script only when `spec.cover.at` names `mr`, and mark a vouched block covered only when `gates_evidence_block_passed <feature> <task> <ordinal> <text_sha256>` holds, with `declared_skip: "mr"` and the evidence object; otherwise the block runs; at `ci` nothing changes (`gates_spec_covered_at_ci` untouched)
 - [ ] T033 [US4] Parity at `mr` in `extension/runtime/verify.sh` (research R9): fail naming each gate entry with `declared_skip: "mr"` and each covered block without an `evidence` object; `gates_declared_not_run` allows a gate absent at `mr` only when its entry is skipped with evidence; ci rules unchanged
 - [ ] T034 [US4] Attestation schema: block entries gain `text_sha256` and `evidence` (`specs/001-provable-enforcement-gate/contracts/attestation-record.schema.json`); `extension/runtime/lib/contract.sh` needs no change for `mr` (the gained-boundary rule covers it): add the test rows only
 - [ ] T035 [US4] Add canary `evidence` to `extension/runtime/canary.sh` (research R14): a sandbox with a failing project gate declaring `inputs` and `skip_at: ["mr"]`; blocked when `verify.sh --boundary mr` exits 2 both with no evidence and with evidence whose entry for the gate has another `input_sha256`, and `--boundary ci` (without `--evidence`, which ci refuses with exit 1) also exits 2; update `CANARY_SET`, the header, README.md and docs/how-it-works.md counts; a test in `tests/test-canary.sh` where the canary is accepted (stub `gates_evidence_gate_passed` to always hold)
-- [ ] T036 [P] [US4] Tests: `tests/test-evidence.sh` (each evidence rule refuses with its reason and every declared item runs; a shallow clone refuses ancestry; an evidence-based skip and cover are attested with the evidence; a changed input runs the gate; a changed block text runs the block), `tests/test-spec-gate.sh` (`mr` covering needs evidence; ci never covers), `tests/test-parity.sh` (a skip or cover at `mr` without evidence fails parity through the seam), `tests/test-policy.sh` (`skip_at` `mr` without `inputs` refused), `tests/test-contract.sh` (`mr` gained is weakened); mutation-check
+- [ ] T036 [P] [US4] Tests: `tests/test-evidence.sh` (each evidence rule refuses with its reason and every declared item runs; evidence whose commit is not an ancestor of `HEAD` (a merge request behind the default branch) is used when the hashes match, and no `git merge-base` call is made; an evidence-based skip and cover are attested with the evidence; a changed input runs the gate; a changed block text runs the block), `tests/test-spec-gate.sh` (`mr` covering needs evidence; ci never covers), `tests/test-parity.sh` (a skip or cover at `mr` without evidence fails parity through the seam), `tests/test-policy.sh` (`skip_at` `mr` without `inputs` refused), `tests/test-contract.sh` (`mr` gained is weakened); mutation-check
 
   ```accept
   # verifies: FR-012, FR-013, FR-015, SC-004
@@ -302,14 +304,131 @@ usable evidence and a matching content hash; parity proves it; canary
 
 ---
 
-## Phase 8: Polish & cross-cutting concerns
+## Phase 8: User Story 6 - Reuse a passing agent run when nothing changed (P1) #408
 
-- [ ] T041 [P] Document in `docs/how-it-works.md` and `README.md`: the content hash and input sets per gate kind, `inputs`, records and the verdict's acceptance rules, the threat model (records and evidence are as trustworthy as the pipeline; the default branch's ci run still runs everything), the `mr` boundary and its rules table (data-model.md), evidence and its rules, the fan-out and `mr` projections, Jenkins left serial, the canary counts
+**Goal**: with `reuse_at: ["agent"]`, a Stop run whose fingerprint equals
+the last passing agent run's runs nothing and names everything as
+reused; any change, doubt or failure runs everything; git, mr and ci
+never reuse.
+
+**Independent Test**: quickstart section 7 (without the Story 7 item).
+Needs no task of Phases 2 to 7: it may ship first.
+
+- [ ] T048 [US6] Extend `extension/runtime/policy.schema.json` per contracts/policy-evidence.md: `reuse_at` on the hook definition (array, uniqueItems, items enum `["agent"]`), `x-since: "0.8.0"`, `x-recommended: ["agent"]`, no `default`; the description says absent means no reuse, names what the fingerprint cannot see and that git and ci never read the state
+- [ ] T049 [US6] Extend `gates_validate_policy` in `extension/runtime/lib/policy.sh`: `reuse_at` only on `verify-quality`; each refused value with its reason from contracts/policy-evidence.md (`ci` naming Principle III); add `reuse_at` to the hook keys; accessor `gates_reuse_at_agent` (0 when `verify-quality.reuse_at` names `agent`)
+- [ ] T050 [US6] Seeding (research R17): `extension/runtime/policy-template.json` declares `"reuse_at": ["agent"]` on `verify-quality` (so `/speckit.gates.init` seeds it; check `lib/policy-infer.sh` keeps it); `extension/runtime/project.sh`'s new-settings notice prints `x-recommended` when present (`reuse_at (since 0.8.0, default none, recommended ["agent"])`); `extension/commands/speckit.gates.init.md` presents the key and `extension/commands/speckit.gates.upgrade.md` offers it as the user's reviewed protected-file change, never writing the policy
+- [ ] T051 [US6] In `gates_contract_deviations` (`extension/runtime/lib/contract.sh`): `reuse_at` gaining `agent` is weakened ("agent run made reusable"), losing it or removing the key is strengthened
+- [ ] T052 [US6] Create `extension/runtime/lib/reuse.sh` (bash 3.2) per contracts/agent-reuse.md: `gates_reuse_fingerprint <root>` (copy the real index to a temporary file, `GIT_INDEX_FILE` set to it for `git add -A` and `git write-tree`, remove it on every path; the manifest of contracts/agent-reuse.md through `gates_sha256`; prints nothing and returns 1 on any git error, an unmerged index included), `gates_reuse_state_path <root>` (`git rev-parse --git-path gates/agent-reuse.json`), `gates_reuse_state_read <path> <fingerprint>` (prints the state when valid and equal, else the reason on stderr and returns 1), `gates_reuse_state_write <path> <json>` (mkdir -p, temp file and `mv`), `gates_reuse_state_clear <path>`
+- [ ] T053 [US6] Whole-run reuse in `extension/runtime/verify.sh`: at `--boundary agent` with `gates_reuse_at_agent`, compute the fingerprint before the lock and any gate; a valid equal state reports every stored gate and block as reused, one line each (an item the stored run skipped or covered keeps that status and reason; `[reused] <gate> -- passed at <ts>, nothing changed since`, `--json` status `reused`, attestation entries `result: "reused"` with `reused: {ts, result}` and top-level `reuse: {fingerprint, ts}`) and exits 0 without running the contract, spec, parity or any other gate; otherwise one `reuse: <why>` note and everything runs; after a run that ran its full gate set and exited 0, write the state with the fingerprint taken before the gates; exit 2 or 3 clears it; lock-deferred, `--dry-run`, `--accept`, `--only`, `--walk` and reused runs write nothing; `git`, `mr`, `ci` and runs without `--boundary` never call `lib/reuse.sh`
+- [ ] T054 [US6] Attestation and parity: `specs/001-provable-enforcement-gate/contracts/attestation-record.schema.json` gains `reused` in the gate and block `result` enums, the `reused` object and the top-level `reuse` object; parity in `extension/runtime/verify.sh` fails at any boundary but `agent` on a `reused` entry, naming it (FR-031); doctor's attestation readers in `extension/runtime/doctor.sh` (the no-op signature check) skip reused entries instead of reading them as fresh passes
+- [ ] T055 [US6] Add canary `reuse` to `extension/runtime/canary.sh` (research R14): a sandbox with `reuse_at: ["agent"]` and a passing project gate; an agent run passes and writes the state, then a planted change to a tracked file makes the gate fail; blocked when the next `verify.sh --boundary agent` exits 2; accepted otherwise; add it to `CANARY_SET`, the header comment, and the counts in README.md and docs/how-it-works.md; a test in `tests/test-canary.sh` where the canary is accepted (stub `gates_reuse_fingerprint` to print a constant, so every run looks unchanged)
+- [ ] T056 [P] [US6] Tests: a new `tests/test-reuse.sh` registered in `tests/run.sh` (the fingerprint changes on a tracked edit, an untracked file, a mode change, the policy, the runtime version and a tool version, and not on an ignored file or a file under `.git`; the user's index and `git status` are unchanged after a run; an unmerged index yields no fingerprint; each reuse decision row of contracts/agent-reuse.md with its note; the state is written only after a full passing run, cleared by exit 2 and 3, not written by `--dry-run`, `--accept` or a lock-deferred run; separate worktrees keep separate states; git, mr and ci ignore a valid state), `tests/test-policy.sh` (each `reuse_at` refusal naming its reason; `reuse_at` on another hook refused), `tests/test-contract.sh` (the two `reuse_at` rows), `tests/test-parity.sh` (a reused entry at git or ci fails parity), `tests/test-attest.sh` (reused entries validate), `tests/test-hooks.sh` (two Stop hook runs with no change in between: the second runs no gate), `tests/test-project.sh` (the template seeds `reuse_at`; an upgrade from 0.7.x names it with the recommended value and leaves `policy.json` byte-identical); measure SC-008 on this repository (Stop run with no change, before and after) and record the numbers in the PR; mutation-check
+
+  ```accept
+  # verifies: FR-026, FR-027, FR-028, FR-029, SC-009
+  set -eu
+  . tests/lib/fixture.sh
+  d="$(fx_gates_project '{"hooks":{"verify-quality":{"orchestrator":"none","severity":"error","reuse_at":["agent"],"gates":{"unit":{"command":"echo x >>.git/unit-runs; test ! -f src/fail"}}}},"spec":{"enabled":false}}')"
+  trap 'fx_cleanup "$d"' EXIT
+  mkdir -p "$d/src"
+  echo a >"$d/src/a.txt"
+  printf 'attestations.jsonl\n.lock/\noutput/\n' >"$d/.specify/gates/.gitignore"
+  fx_commit "$d"
+  run() { CLAUDE_PROJECT_DIR="$d" env -u GATES_SPEC_EXEC -u GATES_POLICY_FILE bash "$d/.specify/gates/verify.sh" --boundary agent 2>&1; }
+  run >/dev/null
+  test "$(wc -l <"$d/.git/unit-runs")" -eq 1
+  out="$(run)"
+  test "$(wc -l <"$d/.git/unit-runs")" -eq 1
+  grep -q '\[reused\] unit' <<<"$out"
+  tail -n 1 "$d/.specify/gates/attestations.jsonl" | jq -e '.gates[] | select(.name == "unit") | .result == "reused" and (.reused.ts | length) > 0' >/dev/null
+  test -z "$(git -C "$d" diff --cached --name-only)"
+  touch "$d/src/fail"
+  rc=0; run >/dev/null || rc=$?
+  test "$rc" -eq 2
+  test "$(wc -l <"$d/.git/unit-runs")" -eq 2
+  ```
+
+  ```accept
+  # verifies: FR-030, SC-010
+  set -eu
+  . tests/lib/fixture.sh
+  d="$(fx_gates_project '{"hooks":{"verify-quality":{"orchestrator":"none","severity":"error","reuse_at":["agent"],"gates":{"unit":{"command":"echo x >>.git/unit-runs"}}}},"spec":{"enabled":false}}')"
+  trap 'fx_cleanup "$d"' EXIT
+  printf 'attestations.jsonl\n.lock/\noutput/\n' >"$d/.specify/gates/.gitignore"
+  fx_commit "$d"
+  v="$d/.specify/gates/verify.sh"
+  CLAUDE_PROJECT_DIR="$d" env -u GATES_SPEC_EXEC -u GATES_POLICY_FILE bash "$v" --boundary agent >/dev/null 2>&1
+  CLAUDE_PROJECT_DIR="$d" env -u GATES_SPEC_EXEC bash "$v" --boundary git >/dev/null 2>&1
+  CLAUDE_PROJECT_DIR="$d" env -u GATES_SPEC_EXEC -u GITHUB_ACTIONS -u GITLAB_CI bash "$v" --boundary ci >/dev/null 2>&1
+  test "$(wc -l <"$d/.git/unit-runs")" -eq 3
+  ```
+
+  ```accept
+  # verifies: FR-025
+  set -eu
+  . tests/lib/fixture.sh
+  d="$(fx_gates_project '{"hooks":{"verify-quality":{"orchestrator":"none","severity":"error","reuse_at":["ci"]}}}')"
+  trap 'fx_cleanup "$d"' EXIT
+  rc=0; out="$(CLAUDE_PROJECT_DIR="$d" bash "$d/.specify/gates/verify.sh" --boundary git 2>&1)" || rc=$?
+  test "$rc" -eq 1
+  grep -q 'Principle III' <<<"$out"
+  ```
+
+  ```accept
+  # verifies: FR-034, SC-009
+  set -eu
+  bash extension/runtime/canary.sh --only reuse
+  ```
+
+**Checkpoint**: PR 5 (US6). Without `reuse_at` nothing changes; git and
+ci never reuse.
+
+---
+
+## Phase 9: User Story 7 - Reuse unchanged gates at the agent boundary (P2) #408
+
+**Goal**: with a changed fingerprint, recordable gates whose content hash
+is unchanged since the last passing agent run are reused; accept blocks
+are never reused one by one.
+
+**Independent Test**: quickstart section 7, the Story 7 item.
+
+- [ ] T057 [US7] Store per-gate hashes: at `--boundary agent` with `gates_reuse_at_agent`, compute `gates_input_sha256` (T007) for each recordable gate and keep it in the state's `gates[]` entries (T053); this amends T012's "no hashing at agent" for this case only
+- [ ] T058 [US7] Per-gate reuse in `extension/runtime/verify.sh` and `lib/reuse.sh`: when the fingerprint differs and the state is otherwise valid, a recordable gate whose hash equals the stored one and whose stored result is pass or warn is reported as reused with its stored `ts` (`[reused] <gate> -- passed at <ts>, inputs unchanged`); every other gate, the contract, spec and parity gates and every accept block run; a passing run writes a new state in which a reused gate keeps its original `ts`
+- [ ] T059 [P] [US7] Tests: `tests/test-reuse.sh` (two gates with disjoint `inputs`: an edit to one reruns only it; an edit to a walk tool's config reruns that tool; a project gate without `inputs`, a task gate and the spec gate always rerun; every accept block reruns when the fingerprint changed; a stored `fail` is never reused); mutation-check
+
+  ```accept
+  # verifies: FR-032, SC-011
+  set -eu
+  . tests/lib/fixture.sh
+  d="$(fx_gates_project '{"hooks":{"verify-quality":{"orchestrator":"none","severity":"error","reuse_at":["agent"],"gates":{"unit":{"command":"echo x >>.git/unit-runs","inputs":["src/**"]},"docs":{"command":"echo x >>.git/docs-runs","inputs":["docs/**"]}}}},"spec":{"enabled":false}}')"
+  trap 'fx_cleanup "$d"' EXIT
+  mkdir -p "$d/src" "$d/docs"
+  echo a >"$d/src/a.txt"
+  echo a >"$d/docs/a.md"
+  printf 'attestations.jsonl\n.lock/\noutput/\n' >"$d/.specify/gates/.gitignore"
+  fx_commit "$d"
+  run() { CLAUDE_PROJECT_DIR="$d" env -u GATES_SPEC_EXEC -u GATES_POLICY_FILE bash "$d/.specify/gates/verify.sh" --boundary agent 2>&1; }
+  run >/dev/null
+  echo b >"$d/docs/a.md"
+  out="$(run)"
+  test "$(wc -l <"$d/.git/docs-runs")" -eq 2
+  test "$(wc -l <"$d/.git/unit-runs")" -eq 1
+  grep -q '\[reused\] unit' <<<"$out"
+  ```
+
+**Checkpoint**: PR 6 (US7).
+
+---
+
+## Phase 10: Polish & cross-cutting concerns
+
+- [ ] T041 [P] Document in `docs/how-it-works.md` and `README.md`: the content hash and input sets per gate kind, `inputs`, records and the verdict's acceptance rules, the threat model (records and evidence are as trustworthy as the pipeline; the default branch's ci run still runs everything; the agent can write its reuse state, which only skips its own check), the `mr` boundary and its rules table (data-model.md), evidence and its rules (no ancestry rule, and why), the fan-out and `mr` projections, Jenkins left serial, agent reuse (`reuse_at`, the fingerprint, what it cannot see, the `[reused]` report), the canary counts
 - [ ] T042 [P] Update `extension/commands/speckit.gates.verify.md` (new flags, `mr`, report lines), `extension/commands/speckit.gates.doctor.md` (the new doctor lines) and `extension/commands/speckit.gates.ci.md` (already extended by T021 and T038: review together)
-- [ ] T043 [P] `CHANGELOG.md` `## [Unreleased]`: `### Added` entries for recorded passes and the gate list (#376) and the `mr` boundary with evidence (#375); `### Upgrading` bullets: a 0.7.x runtime refuses a policy with `inputs` or `mr` and the new flags (upgrade the runtime before the policy or the projected pipeline); adding `inputs` or `mr` is a weakening contract deviation; the `--mr` form needs `actions: read` on GitHub; the canary count
-- [ ] T044 Run the suites this feature touches one at a time (test-evidence, test-policy, test-gate, test-attest, test-parity, test-contract, test-doctor, test-manifest, test-project, test-spec-gate, test-canary), `bash .specify/gates/verify.sh --boundary ci` and the canaries `record`, `evidence` and `covered`; run test-evidence and test-gate under `/bin/bash` 3.2; note for the maintainer which checks need a Linux run (mawk, GNU tools)
-- [ ] T045 Walk quickstart.md sections 1 to 6 in fixtures and record any deviation as a fix or a spec update
-- [ ] T046 Ask the maintainer about the Principle III wording (research R16); if a PATCH amendment is approved, it lands as its own protected change, not in this feature's commits
+- [ ] T043 [P] `CHANGELOG.md` `## [Unreleased]`: `### Added` entries for recorded passes and the gate list (#376), the `mr` boundary with evidence (#375) and agent-boundary reuse (#408); `### Upgrading` bullets: a 0.7.x runtime refuses a policy with `inputs`, `mr` or `reuse_at` and the new flags (upgrade the runtime before the policy or the projected pipeline; a 0.7.x Stop hook reports such a policy as invalid); adding `inputs`, `mr` or `reuse_at: ["agent"]` is a weakening contract deviation; upgraded projects adopt `reuse_at` themselves (`project.sh` names it, never writes it); the `--mr` form needs `actions: read` on GitHub; the canary count
+- [ ] T044 Run the suites this feature touches one at a time (test-evidence, test-reuse, test-policy, test-gate, test-attest, test-parity, test-contract, test-doctor, test-manifest, test-project, test-spec-gate, test-hooks, test-canary), `bash .specify/gates/verify.sh --boundary ci` and the canaries `record`, `evidence`, `reuse` and `covered`; run test-evidence, test-reuse and test-gate under `/bin/bash` 3.2; note for the maintainer which checks need a Linux run (mawk, GNU tools)
+- [ ] T045 Walk quickstart.md sections 1 to 7 in fixtures and record any deviation as a fix or a spec update
+- [ ] T046 The Principle III wording (research R16): the maintainer approved a PATCH amendment 1.1.0 → 1.1.1, "One Policy, Every Boundary", naming agent, git, merge request and CI; it is tracked as #407 and lands as its own protected change, not in this feature's commits. Before T047, confirm #407 has landed or is scheduled, and that docs written in T041 match its wording
 - [ ] T047 Set `**Status**: Complete` in `specs/008-evidence-based-verdicts/spec.md` last
 
 ---
@@ -327,7 +446,13 @@ usable evidence and a matching content hash; parity proves it; canary
 - **US4 (T029 to T036)**: after US1 (hashes, records) and US3 (the
   boundary). T032 after T029; T035 after T031.
 - **US5 (T037 to T040)**: after US4; T037 can start after US3.
-- **Polish (T041 to T047)**: after the stories; T047 last.
+- **US6 (T048 to T056)**: independent of every other phase (it may ship
+  first) except T001's `fx_commit`. T048 and T049 together; T052 before
+  T053; T054 and T055 after T053.
+- **US7 (T057 to T059)**: after US6 and Foundational (T007's
+  `gates_input_sha256`).
+- **Polish (T041 to T047)**: after the stories; T046 tracks #407; T047
+  last.
 
 ## Parallel Examples
 
@@ -336,6 +461,7 @@ Foundational: T003 (schema)  ||  T006 (dispatch refactor)
 US1:          T015 (contract)  ||  T016 (canary) after T013
 US2:          T020 (templates)  ||  T018-T019 (list-gates)
 US3:          T027 (doctor rule)  ||  T024-T025 (verify.sh)
+US6:          T050-T051 (template, contract)  ||  T052 (lib/reuse.sh)
 Polish:       T041  ||  T042  ||  T043
 ```
 
@@ -347,4 +473,7 @@ Polish:       T041  ||  T042  ||  T043
 - **PR 3**: US3 and US4. The `mr` skip never ships without its parity rule
   and its canary.
 - **PR 4**: US5 (evidence plumbing in CI).
-- **PR 5**: Polish; Status Complete last.
+- **PR 5**: US6 (whole-run agent reuse, with its parity rule and canary).
+  It does not depend on PRs 1 to 4 and may be merged before them.
+- **PR 6**: US7 (per-gate agent reuse), after PR 1 and PR 5.
+- **PR 7**: Polish; Status Complete last.

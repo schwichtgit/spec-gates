@@ -4,7 +4,9 @@ Decisions for [plan.md](plan.md), grounded in the runtime at `9c92241`
 (0.7.0 on main). The maintainer's decisions 2 and 3 (spec.md,
 Clarifications) are fixed; everything below designs what they leave open.
 Items marked **proposal** are open for the maintainer's review before
-implementation starts.
+implementation starts. The maintainer's review of 2026-12-09 (spec.md,
+Clarifications, (a) to (e)) confirmed R3 and R14, dropped the ancestry
+rule from R8, settled R16, and added reuse at the agent boundary (R17).
 
 ## R1. One idea: evidence under a content hash
 
@@ -13,7 +15,7 @@ implementation starts.
   entry passed, and its content hash equals the one this run computes for
   the same gate now. Records come from `--only` runs of the same pipeline
   and commit; evidence comes from the default branch's last full ci
-  verdict, at an ancestor commit. One library, `lib/evidence.sh`, computes
+  verdict, matched by content alone (R8). One library, `lib/evidence.sh`, computes
   input sets and hashes, writes records, and judges records and evidence.
 - **Rationale**: decision 3 ("both rest on a verdict may use evidence made
   elsewhere, under a content hash"). One acceptance function means one set
@@ -59,7 +61,7 @@ implementation starts.
   files it is given, the tool, its configuration and plugins; widening on
   external sources keeps it fail-closed.
 
-## R3. The `inputs` key (proposal)
+## R3. The `inputs` key (confirmed 2026-12-09)
 
 - **Decision**: `hooks.verify-quality.gates.<name>.inputs`: a non-empty,
   unique array of non-empty strings, each a project-relative glob (no
@@ -99,7 +101,11 @@ implementation starts.
   hash the attestation already uses. The manifest is never stored (only
   its hash), so no path list leaks into records (evidence hygiene).
 - **Cost**: one `git ls-files` and one `git hash-object` per recordable
-  gate, at ci and `mr` only; agent and git runs compute nothing.
+  gate, at ci and `mr`. Git runs compute nothing. Agent runs compute
+  nothing unless `reuse_at` names `agent` (R17): then one fingerprint per
+  run (one temporary-index `git add -A` and one `git write-tree`), and,
+  with per-gate reuse (User Story 7), this content hash per recordable
+  gate when the fingerprint changed.
 
 ## R5. `--only`, `--record`, `--list-gates` (proposal)
 
@@ -175,15 +181,15 @@ implementation starts.
 - **Rationale**: decision 2 ("runs the ci gate set", "ci keeps every
   rule").
 
-## R8. Evidence at `mr` (proposal)
+## R8. Evidence at `mr` (ancestry dropped 2026-12-09)
 
 - **Decision**: `--evidence <file>` (only at `mr`) is one attestation line
   (JSON). It is usable only when all hold:
   1. it parses, `v == 1`, `boundary == "ci"`, `exit == 0`, and it has
-     `commit`;
+     `commit` (kept for the skip reason and the attestation, never
+     compared);
   2. `policy_sha256` and `runtime_version` equal this run's;
-  3. `git merge-base --is-ancestor <commit> HEAD` succeeds (a shallow
-     clone that cannot answer counts as stale).
+  3. the run is a pull or merge request pipeline (R7's guard).
      Then a gate G with `mr` in `skip_at` is skipped when the evidence has a
      gate entry named G with `result == "pass"` and `input_sha256` equal to
      this run's hash for G. A block is covered at `mr` when `spec.cover.at`
@@ -192,17 +198,34 @@ implementation starts.
      entry of the same `task` and `ordinal`, `result == "pass"`, and
      `text_sha256` equal to this block's.
 - An unusable evidence file is named once in the report
-  (`evidence not used: commit 1a2b3c4 is not an ancestor of HEAD`); every
-  item declared for `mr` then runs. A missing `--evidence` at `mr` is not an
-  error: every declared item runs.
+  (`evidence not used: policy differs`); every item declared for `mr` then
+  runs. A missing `--evidence` at `mr` is not an error: every declared item
+  runs.
 - The skip is recorded with feature 006's shape: `result: "skipped"`,
   `declared_skip: "mr"`, plus `evidence: {kind: "default-branch",
 commit, ts}`; the reason reads `skipped by declaration at mr (evidence
 <short commit>)`.
 - **Rationale**: decision 2 (a skip at `mr` needs evidence); "missing or
-  stale: run, never skip". Ancestry plus the content hash is enough for
-  correctness; ancestry keeps a merge request from borrowing a result made
-  on a line of history it does not contain.
+  unusable: run, never skip". The content hash is what makes a result
+  reusable: it covers the gate's definition, the runtime version, the
+  policy hash, the tool's version and path and every input file's blob, so
+  equal hashes mean equal content whatever the history that produced it.
+- **Ancestry rule dropped** (maintainer decision (b), 2026-12-09). The
+  first design also required `git merge-base --is-ancestor <commit> HEAD`.
+  Evidence is always the latest successful default-branch run (R11; the
+  GitLab job-token endpoint serves only that one), and a merge request
+  pipeline runs on the source branch head, so the default branch's newest
+  commit is an ancestor only of a merge request rebased onto it: every
+  merge request behind the default branch found the evidence stale, which
+  removed most of the saving. Ancestry added nothing the hash does not
+  cover. It only guarded, by accident, against under-declared `inputs` (a
+  gate reading files it does not declare); that risk has its own
+  mitigations: the declaration is a reviewed, protected policy claim and
+  adding `inputs` is a weakening contract deviation (R15), doctor warns on
+  a pattern that matches nothing (R3), and the default branch's full ci
+  run after the merge runs everything. Shallow clones were never the
+  issue: the projected pipelines fetch the full history (`fetch-depth: 0`,
+  `GIT_DEPTH: "0"`).
 - **Not added**: an age limit. The artifact retention (R11) bounds age, and
   a content-identical result does not age.
 
@@ -214,7 +237,9 @@ commit, ts}`; the reason reads `skipped by declaration at mr (evidence
   any entry has `declared_skip: "mr"` or a block has `result: "covered"`
   without an `evidence` object, naming the items (FR-017). The gate-set
   check (`gates_declared_not_run`) learns that at `mr` a gate is allowed to
-  be absent only when its entry is skipped with evidence.
+  be absent only when its entry is skipped with evidence. At every
+  boundary but `agent`, parity fails on any gate or block entry with
+  `result: "reused"` (R17, FR-031): only the agent boundary reuses.
 - **Rationale**: a second line of defense behind R8, as feature 007's
   parity rule is behind FR-005 there.
 
@@ -231,6 +256,9 @@ commit, ts}`; the reason reads `skipped by declaration at mr (evidence
   - `declared_skip` enum gains `mr`;
   - block entries: `text_sha256` (SHA-256 of the block's command text) and
     the same `evidence` object on a block covered at `mr`;
+  - gate and block `result` enums gain `reused` (agent boundary only,
+    R17), with `reused: {ts, result}` naming the earlier pass; top level
+    gains `reuse: {fingerprint, ts}` on a run reused whole;
   - an accepted record's entry copies the record's `bin`, `version`,
     `pinned`, `candidates`, `checked` and `result`, so parity's pin check
     and doctor's no-op signature see what the gate job saw; `duration_s` is
@@ -268,7 +296,8 @@ branch> --event push --status success --limit 1 --json databaseId` and
     which calls `curl --header "JOB-TOKEN: $CI_JOB_TOKEN"
 "$CI_API_V4_URL/projects/$CI_PROJECT_ID/jobs/artifacts/$CI_DEFAULT_BRANCH/raw/.gates-evidence/attestation.json?job=<verdict job>"`.
   - A merge request from a fork whose pipeline runs in the fork reads the
-    fork's default branch; the ancestry and hash rules still apply.
+    fork's default branch; the policy, runtime and hash rules still apply
+    (no ancestry rule, R8).
 - **Both**: `fetch-evidence.sh` is a projected CI helper that writes the
   file or prints why it could not and exits 0 (no evidence means run
   everything, never a red job). `verify.sh` never calls it (Principle IV:
@@ -340,9 +369,10 @@ job: gates-plan}]`, `strategy: depend` (the parent fails when the
 - **Rationale**: FR-020, SC-006; decision 2 ("doctor accepts --boundary mr
   in the PR/MR rule and requires --boundary ci elsewhere").
 
-## R14. Threat model and what canaries can prove
+## R14. Threat model and what canaries can prove (confirmed 2026-12-09)
 
-- **Decision**: no signing in 008. A pull request controls its own
+- **Decision**: no signing in 008 (maintainer decision (c): records and
+  evidence are unsigned; their trust equals the pipeline's). A pull request controls its own
   pipeline definition, so it can always bypass a pre-merge check; the
   guarantee that holds is the default branch's `ci` run after the merge,
   which runs everything (Principle III). Records add no new bypass: the
@@ -359,6 +389,19 @@ job: gates-plan}]`, `strategy: depend` (the parent fails when the
     `verify.sh --boundary ci` (no `--evidence`, which ci refuses) must
     exit 2 too.
   - `covered` (feature 007) unchanged: a block covered at ci fails.
+  - `reuse` (R17): a sandbox with `reuse_at: ["agent"]` and a passing
+    project gate; an agent run passes and writes the reuse state, then a
+    planted change to a tracked file makes the gate fail. The next
+    `verify.sh --boundary agent` must exit 2: the reuse must not hide the
+    planted failure.
+- **The reuse state** (R17) is written by the agent's own runs into the
+  git directory, which the agent can write. A forged or copied state can
+  only make the agent boundary skip its own check. That is the same
+  exposure the agent boundary already has (the agent can edit files the
+  hooks do not protect, or stop in other ways): agent hooks block on
+  certainty, and the git and ci boundaries are the backstop. They never
+  read the state, so a forged state changes nothing there, and parity
+  fails any reused entry outside the agent boundary (FR-031).
 - **Open**: an HMAC over records with a CI secret would stop a forged
   record within one pipeline, but fork pull requests get no secrets, so
   evidence would vanish exactly where `mr` is used. Not proposed for 008.
@@ -371,13 +414,22 @@ job: gates-plan}]`, `strategy: depend` (the parent fails when the
     needs inputs: without a content hash no evidence can match").
   - `spec.cover.at` items enum: `agent`, `git`, `mr`.
   - `inputs` on project gates (R3).
+  - `reuse_at` on `verify-quality` (R17): array, unique, items enum
+    `["agent"]`. The validator refuses `git` ("the git boundary never
+    reuses: pre-commit is the backstop for an agent-written state"), `mr`
+    ("mr reuses only on default-branch evidence: use skip_at or
+    spec.cover.at") and `ci` ("CI runs the full policy (Principle III)"),
+    and `reuse_at` on any other hook. Schema: `x-since: "0.8.0"`, no
+    default (absent means no reuse). Contract: gaining `agent` is weakened
+    ("agent run made reusable"), losing it is strengthened.
   - Contract (`gates_contract_deviations`): `inputs` added on a gate is
     weakened ("gate made reusable"), changed is changed, removed is
     strengthened; `skip_at` and `spec.cover.at` gaining `mr` is weakened by
     the existing gained-boundary rule.
-  - A 0.7.x runtime refuses a policy that uses any of these (its schema
-    and validator reject the key and the value) with exit 1 at every
-    boundary; a 0.7.x runtime also refuses `--boundary mr`, `--only`,
+  - A 0.7.x runtime refuses a policy that uses any of these, `reuse_at`
+    included (its schema and validator reject the key and the value),
+    with exit 1 at every boundary; a projected 0.7.x Stop hook therefore
+    reports the policy as invalid until the runtime is upgraded; a 0.7.x runtime also refuses `--boundary mr`, `--only`,
     `--record`, `--records`, `--evidence` and `--list-gates` as usage
     errors (exit 1). A pipeline projected by 0.8.0 therefore needs the
     0.8.0 runtime; mixed versions fail closed. The CHANGELOG's
@@ -385,12 +437,138 @@ job: gates-plan}]`, `strategy: depend` (the parent fails when the
 - **Rationale**: round brief ("a 0.7.x runtime refuses a policy that sets
   them, and a policy contract may classify them").
 
-## R16. Constitution wording
+## R16. Constitution wording (decided 2026-12-09)
 
 - **Decision**: no amendment in 008. Principle III's substance holds
   (plan.md, Constitution Check): `mr` is an earlier boundary in its sense,
   it may run less only where the policy declares it and evidence proves the
-  result, every skip is named, and nothing leaves `ci`. Its title and first
-  sentence count "three boundaries"; a PATCH amendment that names the four
-  (agent, git, merge request, CI) is proposed to the maintainer, not made
-  here.
+  result, every skip is named, and nothing leaves `ci`. Reuse at the agent
+  boundary (R17) is declared in the policy too (`reuse_at`) and names
+  every reused gate and block, so it needs no further amendment. The
+  title and first sentence count "three boundaries"; the maintainer
+  decided (d) a PATCH amendment 1.1.0 → 1.1.1, "One Policy, Every
+  Boundary", naming agent, git, merge request and CI. It lands as its own
+  protected change (#407), not in this feature's commits.
+
+## R17. Reuse at the agent boundary (#408)
+
+- **Problem**: the Stop hook runs the whole agent-boundary verify after
+  every turn, including turns that changed nothing: about 110 s on this
+  repository (35 accept blocks at about 1 s fixed cost each, plus the
+  gates), a median of 30 to 44 s downstream, dominated by project gates
+  and accept blocks.
+- **Declaration**: `hooks.verify-quality.reuse_at: ["agent"]` (R15). It
+  is a policy declaration in Principle III's sense, so an absent key
+  reuses nothing.
+- **Seeding** (decided 2026-12-10: template plus notice, the first
+  mechanism below). Decision (e) said `project.sh` seeds the key on for
+  new and upgraded projects that do not set it, but `project.sh` never
+  writes `policy.json`: feature 005, contracts/project-sh.md, and
+  `/speckit.gates.upgrade`'s "NEVER write policy.json". The maintainer
+  chose the first mechanism: the policy contract classifies gaining
+  `agent` in `reuse_at` as a weakening, and a schema default would apply
+  that weakening to every project, an inherited baseline included, with
+  no change to any reviewed `policy.json`. Two mechanisms exist today:
+  - **Template plus notice** (designed here and in T050): new projects get
+    the key from `policy-template.json`, which `/speckit.gates.init` seeds
+    and the user approves. Upgraded projects get it the way every `x-since`
+    key arrives: `project.sh` lists it under "new policy settings since
+    the previous version", here with the exact line to adopt (a schema
+    annotation `x-recommended: ["agent"]`), and `/speckit.gates.upgrade`
+    offers it as the user's reviewed protected-file change. An upgraded
+    project that does not adopt it reuses nothing.
+  - **Schema default on**: `default: ["agent"]` in the schema, applied
+    when the key is absent, as `git.protected_change_trailer` (default
+    `true`) already is. Every project, new or upgraded, then reuses
+    unless its policy sets `reuse_at: []`, and `project.sh` still names
+    the key. It honors "upgraded projects" literally, but the declaration
+    then lives in the schema rather than in the project's `policy.json`,
+    which reads Principle III's "where the policy declares it" loosely.
+  - Writing the key into an existing `policy.json` from `project.sh` is
+    not proposed: it breaks 005's contract.
+    The tasks follow the first; switching to the second changes T048 (a
+    `default`), T049 (the accessor treats absence as `["agent"]`), T050 (no
+    adoption step) and FR-025.
+- **P1, whole-run reuse.** At the agent boundary, with `agent` in
+  `reuse_at`, before the lock and any gate:
+  - the **fingerprint** is SHA-256 (`gates_sha256`) of:
+
+    ```text
+    gates-reuse v1
+    boundary agent
+    tree <git write-tree of a temporary index>
+    policy <effective policy sha256>
+    runtime <runtime-version or "unknown">
+    tool <binname> <version> <resolved-path>      (one per enabled walk tool, sorted)
+    ```
+
+  - the tree: `GIT_INDEX_FILE=<tmp>` seeded by copying the real index
+    (so git's stat cache applies), then `git add -A` and `git write-tree`
+    into it; the user's index is never written, and the temporary file is
+    removed. It covers tracked and untracked, not ignored files, with
+    their executable bits and symlinks. The policy hash is the effective
+    one (`GATES_POLICY_FILE` applies at agent). Tool versions come from
+    `gates_tool_version`, as the attestation already resolves them.
+  - the **state** file is `$(git rev-parse --git-path
+gates/agent-reuse.json)`. When it parses, `v == 1`,
+    `kind == "gates-agent-reuse"`, `boundary == "agent"`, `exit == 0`, and
+    its `fingerprint` equals this run's, the run takes the lock as usual
+    (so it does not race a run in progress), runs nothing, and reports each
+    stored gate and block as reused, one line each, by name: text
+    `[reused] <gate> -- passed at <ts>, nothing changed since`, `--json`
+    status `reused`, attestation entries `result: "reused"` with
+    `reused: {ts, result}` (the stored result, pass or warn). A gate or
+    block the stored run skipped by declaration or covered keeps that
+    result and reason (`skipped`, `covered`), with `reused.ts` added. It
+    exits 0.
+  - anything else runs everything, with one report line saying why
+    (the notes of contracts/agent-reuse.md: `reuse: no earlier passing
+run`, `reuse: files, policy or tools changed`, `reuse: state
+unreadable`, `reuse: fingerprint unavailable: <git error>`).
+  - the runtime's own run-time files (`attestations.jsonl`, `.lock/`,
+    `output/`) are ignored by the projected `.specify/gates/.gitignore`,
+    so a run never changes the next run's fingerprint; a project whose
+    `.gitignore` lacks those lines (doctor and `project.sh` add them)
+    never matches and simply runs everything.
+  - the state is written (temp file and `mv`) only by an agent run with
+    `agent` in `reuse_at` that ran its full gate set (not lock-deferred,
+    not `--dry-run`, `--accept`, `--only` or `--walk`, not itself reused)
+    and exited 0; it holds the fingerprint computed **before** the gates
+    ran (a file edited during the run then differs next time), the gate
+    and block names with their results, per-gate `input_sha256` (P2) and
+    the time. A run that exits 2 or 3 removes it.
+  - git, mr and ci never compute the fingerprint or read the state.
+- **P2, per-gate reuse** (User Story 7, later): when the fingerprint
+  differs and the state is otherwise valid, each recordable gate (R2; walk
+  gates and project gates with `inputs`) whose content hash (R4) equals
+  the stored one, and whose stored result is pass or warn, is reported as
+  reused; the rest run. The contract, spec and parity gates always run.
+  **Accept blocks are never reused one by one**: `text_sha256` covers the
+  block's text, not the code it exercises, so an unchanged block over
+  changed code must run. They are reused only by the P1 whole-tree skip.
+  A passing P2 run writes a new state; a reused gate keeps its original
+  pass time.
+- **Accepted limits** (documented): the fingerprint cannot see ignored
+  files (dependency directories beyond the resolved tool versions, build
+  output, local configuration), environment variables, files outside the
+  repository, or a submodule's uncommitted changes. A change only there
+  is reused at the agent boundary; pre-commit and CI run everything.
+- **Fail closed**: an unmerged index (`write-tree` refuses), a git error,
+  an unreadable or malformed state, or a state from another boundary or a
+  failed run means everything runs.
+- **Cost** (amends R4's "agent runs compute nothing"): one copy of the
+  index, one `git add -A` into the temporary index and one `git write-tree`
+  per Stop, plus the tool version probes the run makes anyway. With the
+  stat cache from the copied index, git hashes only files whose stat data
+  changed. Measured on this repository (248 tracked files, no changes):
+  about 0.07 s for the copy, `git add -A` and `write-tree`. `git add -A`
+  writes loose blob objects for changed and untracked files into the
+  object store; `git gc` collects them as for any `git add`. Expected
+  saving: a no-change Stop run drops from about 110 s to the runtime's
+  start-up, policy validation, the tool version probes and this
+  fingerprint; SC-008's 5 s bound is an estimate T056 measures.
+- **Alternatives**: hashing the working tree with `git ls-files -co` and
+  `git hash-object` (R4's method) for the whole tree: no stat cache, so it
+  rereads every file each Stop; rejected for P1. Reusing at `git`:
+  rejected, pre-commit is the backstop for an agent-written state.
+  Reusing accept blocks per block: rejected above.

@@ -75,11 +75,15 @@ The file is one attestation line of a default-branch verdict, as
 | #   | Rule                                                                            | Reason when it fails                                      |
 | --- | ------------------------------------------------------------------------------- | --------------------------------------------------------- |
 | 1   | parses; `v == 1`                                                                | `evidence not used: malformed`                            |
-| 2   | `boundary == "ci"` and `exit == 0`                                              | `evidence not used: not a passing ci verdict`             |
+| 2   | `boundary == "ci"`, `exit == 0` and `commit` present                            | `evidence not used: not a passing ci verdict`             |
 | 3   | `policy_sha256` equals this run's                                               | `evidence not used: policy differs`                       |
 | 4   | `runtime_version` equals this run's                                             | `evidence not used: runtime differs`                      |
-| 5   | `commit` present and an ancestor of `HEAD`                                      | `evidence not used: <commit> is not an ancestor of HEAD`  |
-| 6   | the run is a pull or merge request (GitHub event; GitLab `CI_MERGE_REQUEST_ID`) | `evidence not used: not a pull or merge request pipeline` |
+| 5   | the run is a pull or merge request (GitHub event; GitLab `CI_MERGE_REQUEST_ID`) | `evidence not used: not a pull or merge request pipeline` |
+
+`commit` is kept for the skip reason and the attestation; it is not
+compared with `HEAD`, and no ancestry is checked (research R8, decision
+(b)): a merge request behind the default branch uses the evidence for
+every gate whose content hash still matches.
 
 Then, per item declared for `mr`:
 

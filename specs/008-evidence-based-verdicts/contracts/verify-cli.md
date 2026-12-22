@@ -96,7 +96,7 @@ With no recordable gate the child holds the verdict job alone.
   [pass] unit
     record for unit not used: input hash differs
   [skipped] e2e -- skipped by declaration at mr (evidence 1a2b3c4)
-  evidence not used: 1a2b3c4 is not an ancestor of HEAD
+  evidence not used: policy differs
 ```
 
 `--json` gate objects keep `{name, status, detail}`; the detail carries
